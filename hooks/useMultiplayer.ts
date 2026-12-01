@@ -5,6 +5,9 @@ import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { GAME_CONFIG } from '@/lib/gameConfig';
 
+export type AiDifficulty = 'easy' | 'medium' | 'hard';
+export type GameMode = 'multiplayer' | 'ai';
+
 export interface PlayerState {
   id: string;
   name: string;
@@ -18,6 +21,7 @@ export interface PlayerState {
   deaths: number;
   isDead: boolean;
   joinedAt: number;
+  isBot?: boolean;
 }
 
 export interface RemoteMovement {
@@ -49,6 +53,8 @@ function generateRoomCode() {
 export function useMultiplayer() {
   const [localPlayer, setLocalPlayer] = useState<{ id: string; name: string } | null>(null);
   const [screen, setScreen] = useState<'lobby' | 'waiting' | 'playing' | 'ended'>('lobby');
+  const [gameMode, setGameMode] = useState<GameMode>('multiplayer');
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('medium');
   const [roomCode, setRoomCode] = useState('');
   const [isPublicRoom, setIsPublicRoom] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
@@ -59,9 +65,7 @@ export function useMultiplayer() {
   const [killFeed, setKillFeed] = useState<KillEvent[]>([]);
   const [incomingDamageTick, setIncomingDamageTick] = useState(0);
 
-  // Bộ đệm vị trí & vận tốc 30Hz (không kích hoạt re-render React giúp di chuyển mượt 60-120 FPS)
   const remoteMovementsRef = useRef<Record<string, RemoteMovement>>({});
-
   const roomChannelRef = useRef<RealtimeChannel | null>(null);
   const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
   const lastSentPosRef = useRef({ x: 0, y: 0, z: 0, yaw: 0, vx: 0, vz: 0 });
@@ -120,8 +124,82 @@ export function useMultiplayer() {
     setIsPublicRoom(false);
     setIsSearching(false);
     setIsConnecting(false);
+    setGameMode('multiplayer');
     setScreen('lobby');
   }, []);
+
+  // Chế độ đấu với AI (3 mức: Dễ / Trung bình / Khó)
+  const startAiMatch = useCallback(
+    async (difficulty: AiDifficulty) => {
+      if (!localPlayer) return;
+      await leaveRoom();
+
+      setGameMode('ai');
+      setAiDifficulty(difficulty);
+      setRoomCode(`AI-${difficulty.toUpperCase()}`);
+      setErrorMsg('');
+
+      const now = Date.now();
+      const selfState: PlayerState = {
+        id: localPlayer.id,
+        name: localPlayer.name,
+        x: 0,
+        y: GAME_CONFIG.PLAYER_HEIGHT,
+        z: 0,
+        yaw: 0,
+        hp: GAME_CONFIG.MAX_HP,
+        shield: 0,
+        kills: 0,
+        deaths: 0,
+        isDead: false,
+        joinedAt: now,
+      };
+      localStateRef.current = selfState;
+
+      const diffLabel =
+        difficulty === 'easy' ? 'Dễ' : difficulty === 'medium' ? 'TB' : 'Khó';
+
+      const bots: Record<string, PlayerState> = {
+        'bot-alpha': {
+          id: 'bot-alpha',
+          name: `AI Alpha [${diffLabel}]`,
+          x: 12,
+          y: GAME_CONFIG.PLAYER_HEIGHT,
+          z: -12,
+          yaw: 0,
+          hp: GAME_CONFIG.MAX_HP,
+          shield: difficulty === 'hard' ? 25 : 0,
+          kills: 0,
+          deaths: 0,
+          isDead: false,
+          joinedAt: now + 1,
+          isBot: true,
+        },
+        'bot-bravo': {
+          id: 'bot-bravo',
+          name: `AI Bravo [${diffLabel}]`,
+          x: -12,
+          y: GAME_CONFIG.PLAYER_HEIGHT,
+          z: 12,
+          yaw: 0,
+          hp: GAME_CONFIG.MAX_HP,
+          shield: difficulty === 'hard' ? 25 : 0,
+          kills: 0,
+          deaths: 0,
+          isDead: false,
+          joinedAt: now + 2,
+          isBot: true,
+        },
+      };
+
+      setPlayers({
+        [localPlayer.id]: selfState,
+        ...bots,
+      });
+      setScreen('playing');
+    },
+    [leaveRoom, localPlayer]
+  );
 
   const connectToRoom = useCallback(
     async (code: string, isPublic: boolean, autoStart = false) => {
@@ -137,6 +215,7 @@ export function useMultiplayer() {
       await leaveRoom();
 
       const cleanCode = code.toUpperCase().trim();
+      setGameMode('multiplayer');
       setRoomCode(cleanCode);
       setIsPublicRoom(isPublic);
       setIsConnecting(true);
@@ -179,7 +258,6 @@ export function useMultiplayer() {
           }
         }
 
-        // Dọn dẹp bộ đệm di chuyển của người đã thoát
         Object.keys(remoteMovementsRef.current).forEach((id) => {
           if (!activeIds.includes(id)) {
             delete remoteMovementsRef.current[id];
@@ -209,7 +287,6 @@ export function useMultiplayer() {
         });
       });
 
-      // Nhận gói tin vị trí + vận tốc tần số cao (không qua React state)
       channel.on('broadcast', { event: 'm' }, ({ payload }) => {
         const { id, x, y, z, r, vx, vz } = payload as {
           id: string;
@@ -241,7 +318,6 @@ export function useMultiplayer() {
           isHeadshot: boolean;
         };
 
-        // Đồng bộ thanh máu hiển thị trên đầu địch cho tất cả người chơi thấy
         setPlayers((prev) => {
           const target = prev[targetId];
           if (!target || target.isDead) return prev;
@@ -462,7 +538,7 @@ export function useMultiplayer() {
 
   const broadcastMove = useCallback(
     (pos: { x: number; y: number; z: number; yaw: number; vx: number; vz: number }) => {
-      if (!roomChannelRef.current || !localPlayer) return;
+      if (gameMode !== 'multiplayer' || !roomChannelRef.current || !localPlayer) return;
       const last = lastSentPosRef.current;
       const isStopping =
         (Math.abs(last.vx) > 0.1 || Math.abs(last.vz) > 0.1) &&
@@ -493,12 +569,67 @@ export function useMultiplayer() {
         },
       });
     },
-    [localPlayer]
+    [gameMode, localPlayer]
   );
 
+  // Xử lý sát thương & hạ gục cho cả chế độ nhiều người lẫn chế độ AI
   const broadcastHit = useCallback(
     (targetId: string, damage: number, isHeadshot: boolean) => {
-      if (!roomChannelRef.current || !localPlayer) return;
+      if (!localPlayer) return;
+
+      if (gameMode === 'ai') {
+        const bot = players[targetId];
+        if (!bot || bot.isDead) return;
+
+        let rem = damage;
+        let nextShield = bot.shield;
+        if (nextShield > 0) {
+          const abs = Math.min(nextShield, rem);
+          nextShield -= abs;
+          rem -= abs;
+        }
+        const nextHp = Math.max(0, bot.hp - rem);
+
+        if (nextHp === 0) {
+          pushKillEvent(localPlayer.name, bot.name, isHeadshot);
+          setPlayers((prev) => {
+            const me = prev[localPlayer.id];
+            const nextKills = (me?.kills ?? 0) + 1;
+            if (nextKills >= GAME_CONFIG.TARGET_KILLS) {
+              setScreen('ended');
+            }
+            return {
+              ...prev,
+              [localPlayer.id]: me ? { ...me, kills: nextKills } : prev[localPlayer.id],
+              [targetId]: { ...bot, hp: 0, shield: 0, isDead: true, deaths: bot.deaths + 1 },
+            };
+          });
+
+          setTimeout(() => {
+            setPlayers((prev) => {
+              const curBot = prev[targetId];
+              if (!curBot) return prev;
+              return {
+                ...prev,
+                [targetId]: {
+                  ...curBot,
+                  hp: GAME_CONFIG.MAX_HP,
+                  shield: aiDifficulty === 'hard' ? 25 : 0,
+                  isDead: false,
+                },
+              };
+            });
+          }, GAME_CONFIG.RESPAWN_TIME * 1000);
+        } else {
+          setPlayers((prev) => ({
+            ...prev,
+            [targetId]: { ...bot, hp: nextHp, shield: nextShield },
+          }));
+        }
+        return;
+      }
+
+      if (!roomChannelRef.current) return;
       roomChannelRef.current.send({
         type: 'broadcast',
         event: 'hit',
@@ -511,7 +642,49 @@ export function useMultiplayer() {
         },
       });
     },
-    [localPlayer]
+    [aiDifficulty, gameMode, localPlayer, players, pushKillEvent]
+  );
+
+  // Khi AI bắn trúng người chơi
+  const applyAiDamageToLocal = useCallback(
+    (botName: string, damage: number, isHeadshot: boolean) => {
+      if (!localPlayer || !localStateRef.current) return;
+      const self = localStateRef.current;
+      if (self.isDead) return;
+
+      setIncomingDamageTick((t) => t + 1);
+
+      let rem = damage;
+      if (self.shield > 0) {
+        const abs = Math.min(self.shield, rem);
+        self.shield -= abs;
+        rem -= abs;
+      }
+      self.hp = Math.max(0, self.hp - rem);
+
+      if (self.hp === 0) {
+        self.isDead = true;
+        self.deaths += 1;
+        pushKillEvent(botName, localPlayer.name, isHeadshot);
+
+        setTimeout(() => {
+          if (!localStateRef.current) return;
+          localStateRef.current.hp = GAME_CONFIG.MAX_HP;
+          localStateRef.current.shield = 0;
+          localStateRef.current.isDead = false;
+          setPlayers((prev) => ({
+            ...prev,
+            [localPlayer.id]: { ...localStateRef.current! },
+          }));
+        }, GAME_CONFIG.RESPAWN_TIME * 1000);
+      }
+
+      setPlayers((prev) => ({
+        ...prev,
+        [localPlayer.id]: { ...self },
+      }));
+    },
+    [localPlayer, pushKillEvent]
   );
 
   const syncLocalVitals = useCallback(
@@ -535,6 +708,8 @@ export function useMultiplayer() {
     updatePlayerName,
     screen,
     setScreen,
+    gameMode,
+    aiDifficulty,
     roomCode,
     isPublicRoom,
     isSearching,
@@ -547,12 +722,14 @@ export function useMultiplayer() {
     killFeed,
     incomingDamageTick,
     quickMatch,
+    startAiMatch,
     createPrivateRoom: () => connectToRoom(generateRoomCode(), false, false),
     joinRoomByCode: (code: string) => connectToRoom(code, false, false),
     startMatch,
     leaveRoom,
     broadcastMove,
     broadcastHit,
+    applyAiDamageToLocal,
     syncLocalVitals,
   };
 }

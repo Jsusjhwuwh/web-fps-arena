@@ -11,6 +11,8 @@ export default function HomePage() {
     updatePlayerName,
     screen,
     setScreen,
+    gameMode,
+    aiDifficulty,
     roomCode,
     isSearching,
     isConnecting,
@@ -22,12 +24,14 @@ export default function HomePage() {
     killFeed,
     incomingDamageTick,
     quickMatch,
+    startAiMatch,
     createPrivateRoom,
     joinRoomByCode,
     startMatch,
     leaveRoom,
     broadcastMove,
     broadcastHit,
+    applyAiDamageToLocal,
     syncLocalVitals,
   } = useMultiplayer();
 
@@ -35,6 +39,8 @@ export default function HomePage() {
     return (
       <FpsArena
         roomCode={roomCode}
+        gameMode={gameMode}
+        aiDifficulty={aiDifficulty}
         localPlayer={localPlayer}
         players={players}
         remoteMovementsRef={remoteMovementsRef}
@@ -42,6 +48,7 @@ export default function HomePage() {
         incomingDamageTick={incomingDamageTick}
         onBroadcastMove={broadcastMove}
         onBroadcastHit={broadcastHit}
+        onApplyAiDamageToLocal={applyAiDamageToLocal}
         onSyncLocalVitals={syncLocalVitals}
         onMatchTimeout={() => setScreen('ended')}
         onLeaveRoom={leaveRoom}
@@ -61,6 +68,7 @@ export default function HomePage() {
       isConnecting={isConnecting}
       errorMsg={errorMsg}
       onQuickMatch={quickMatch}
+      onStartAiMatch={startAiMatch}
       onCreateRoom={createPrivateRoom}
       onJoinRoom={joinRoomByCode}
       onStartMatch={startMatch}

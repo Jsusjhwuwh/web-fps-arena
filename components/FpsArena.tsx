@@ -10,7 +10,13 @@ import {
   ItemType,
 } from '@/lib/gameConfig';
 import { createArenaTextures } from '@/lib/textures';
-import { PlayerState, KillEvent, RemoteMovement } from '@/hooks/useMultiplayer';
+import {
+  PlayerState,
+  KillEvent,
+  RemoteMovement,
+  GameMode,
+  AiDifficulty,
+} from '@/hooks/useMultiplayer';
 import {
   Crosshair,
   Heart,
@@ -23,11 +29,12 @@ import {
   Sparkles,
   Skull,
   RotateCcw,
-  Flame,
 } from 'lucide-react';
 
 interface FpsArenaProps {
   roomCode: string;
+  gameMode: GameMode;
+  aiDifficulty: AiDifficulty;
   localPlayer: { id: string; name: string };
   players: Record<string, PlayerState>;
   remoteMovementsRef: React.MutableRefObject<Record<string, RemoteMovement>>;
@@ -42,6 +49,7 @@ interface FpsArenaProps {
     vz: number;
   }) => void;
   onBroadcastHit: (targetId: string, damage: number, isHeadshot: boolean) => void;
+  onApplyAiDamageToLocal: (botName: string, damage: number, isHeadshot: boolean) => void;
   onSyncLocalVitals: (hp: number, shield: number) => void;
   onMatchTimeout: () => void;
   onLeaveRoom: () => void;
@@ -84,23 +92,20 @@ function createNameTagSprite(name: string, hpRatio = 1) {
     const x = (canvas.width - pillW) / 2;
     const y = (canvas.height - pillH) / 2;
 
-    // Nền kính mờ gọn nhẹ
     ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
     ctx.beginPath();
     ctx.roundRect(x, y, pillW, pillH, 12);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.65)';
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Tên người chơi
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(nextName, canvas.width / 2, y + 18, 250);
 
-    // Thanh máu nhỏ dưới tên
     const barW = pillW - 24;
     const barH = 6;
     const barX = x + 12;
@@ -126,6 +131,8 @@ function createNameTagSprite(name: string, hpRatio = 1) {
 
 export default function FpsArena({
   roomCode,
+  gameMode,
+  aiDifficulty,
   localPlayer,
   players,
   remoteMovementsRef,
@@ -133,6 +140,7 @@ export default function FpsArena({
   incomingDamageTick,
   onBroadcastMove,
   onBroadcastHit,
+  onApplyAiDamageToLocal,
   onSyncLocalVitals,
   onMatchTimeout,
   onLeaveRoom,
@@ -142,7 +150,6 @@ export default function FpsArena({
   const [isMobile, setIsMobile] = useState(false);
   const [isPortraitViewport, setIsPortraitViewport] = useState(false);
   const [forceCssLandscape, setForceCssLandscape] = useState(false);
-  const [autoFire, setAutoFire] = useState(true);
   const [highQuality, setHighQuality] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
 
@@ -150,15 +157,11 @@ export default function FpsArena({
   const [ammo, setAmmo] = useState(GAME_CONFIG.WEAPON.MAG_SIZE);
   const [isReloading, setIsReloading] = useState(false);
   const [speedBoostTimer, setSpeedBoostTimer] = useState(0);
-  const [hitMarker, setHitMarker] = useState<'none' | 'body' | 'head'>('none');
-  const [aimLockedOnEnemy, setAimLockedOnEnemy] = useState(false);
+  // Vòng tâm vàng khi tâm dính người chơi/địch; tâm đỏ khi bắn trúng địch
+  const [aimOnEnemyYellow, setAimOnEnemyYellow] = useState(false);
+  const [hitMarkerRed, setHitMarkerRed] = useState<'none' | 'body' | 'head'>('none');
   const [damageFlash, setDamageFlash] = useState(false);
   const [timeLeft, setTimeLeft] = useState(GAME_CONFIG.MATCH_DURATION);
-
-  const autoFireRef = useRef(true);
-  useEffect(() => {
-    autoFireRef.current = autoFire;
-  }, [autoFire]);
 
   const selfPlayer = players[localPlayer.id];
   const hp = selfPlayer?.hp ?? GAME_CONFIG.MAX_HP;
@@ -191,7 +194,6 @@ export default function FpsArena({
     playersRef.current = players;
   }, [players]);
 
-  // Hàm xoay ngang thông minh: thử xoay gốc trước, nếu máy khóa xoay thì bật CSS Landscape 90° ngay
   const toggleLandscapeRotation = useCallback(async () => {
     if (forceCssLandscape) {
       setForceCssLandscape(false);
@@ -208,7 +210,7 @@ export default function FpsArena({
         await orientation.lock('landscape');
       }
     } catch {
-      // Bỏ qua lỗi từ chối của OS
+      // Bỏ qua nếu OS khóa xoay
     }
     setTimeout(() => {
       if (window.innerHeight > window.innerWidth) {
@@ -312,15 +314,18 @@ export default function FpsArena({
       if (isCssRotatedRef.current) {
         return { w: window.innerHeight, h: window.innerWidth };
       }
-      return { w: container.clientWidth || window.innerWidth, h: container.clientHeight || window.innerHeight };
+      return {
+        w: container.clientWidth || window.innerWidth,
+        h: container.clientHeight || window.innerHeight,
+      };
     };
 
     const initSize = getRenderSize();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b1324);
-    scene.fog = new THREE.FogExp2(0x0b1324, 0.017);
+    scene.background = new THREE.Color(0x38bdf8);
+    scene.fog = new THREE.FogExp2(0x7dd3fc, 0.0085);
 
-    const camera = new THREE.PerspectiveCamera(75, initSize.w / initSize.h, 0.1, 70);
+    const camera = new THREE.PerspectiveCamera(75, initSize.w / initSize.h, 0.1, 140);
     camera.rotation.order = 'YXZ';
 
     const renderer = new THREE.WebGLRenderer({
@@ -332,35 +337,83 @@ export default function FpsArena({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxDpr));
     renderer.setSize(initSize.w, initSize.h);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.22;
     renderer.shadowMap.enabled = false;
     container.appendChild(renderer.domElement);
 
-    // Hệ thống ánh sáng 3 điểm chuẩn game hiện đại
-    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x1e293b, 1.1);
+    // Bầu trời chuyển sắc ban ngày tươi sáng + Mặt trời + Mây bay
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 512;
+    skyCanvas.height = 256;
+    const skyCtx = skyCanvas.getContext('2d')!;
+    const skyGrad = skyCtx.createLinearGradient(0, 0, 0, 256);
+    skyGrad.addColorStop(0, '#0284c7');
+    skyGrad.addColorStop(0.52, '#38bdf8');
+    skyGrad.addColorStop(0.85, '#bae6fd');
+    skyGrad.addColorStop(1, '#e0f2fe');
+    skyCtx.fillStyle = skyGrad;
+    skyCtx.fillRect(0, 0, 512, 256);
+
+    // Đám mây mềm trên bầu trời
+    skyCtx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    for (let i = 0; i < 14; i++) {
+      const cx = (i * 41) % 512;
+      const cy = 45 + ((i * 29) % 90);
+      skyCtx.beginPath();
+      skyCtx.ellipse(cx, cy, 34, 10, 0, 0, Math.PI * 2);
+      skyCtx.fill();
+    }
+
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(115, 24, 16),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false })
+    );
+    scene.add(skyDome);
+
+    const sunDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(6.5, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfef9c3, fog: false })
+    );
+    sunDisc.position.set(48, 56, -65);
+    sunDisc.lookAt(0, 0, 0);
+    scene.add(sunDisc);
+
+    // Ánh sáng sáng rõ, thoáng đãng cho toàn map
+    const hemiLight = new THREE.HemisphereLight(0xf0f9ff, 0x334155, 1.55);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.05);
-    dirLight.position.set(18, 30, 14);
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    dirLight.position.set(22, 34, 16);
     scene.add(dirLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.45);
-    rimLight.position.set(-18, 12, -16);
-    scene.add(rimLight);
+    const fillLight = new THREE.DirectionalLight(0x7dd3fc, 0.65);
+    fillLight.position.set(-20, 18, -18);
+    scene.add(fillLight);
 
     const { floorTex, wallTex, crateTex } = createArenaTextures();
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(GAME_CONFIG.MAP_SIZE, GAME_CONFIG.MAP_SIZE),
-      new THREE.MeshLambertMaterial({ map: floorTex })
+      new THREE.MeshLambertMaterial({ map: floorTex, color: 0xdbeafe })
     );
     floor.rotation.x = -Math.PI / 2;
     scene.add(floor);
 
+    // Vùng sân ngoại vi rộng bao quanh map giúp không gian có chiều sâu
+    const outerGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshLambertMaterial({ color: 0x1e293b })
+    );
+    outerGround.rotation.x = -Math.PI / 2;
+    outerGround.position.y = -0.05;
+    scene.add(outerGround);
+
     const wallMeshes: THREE.Mesh[] = [];
-    const wallMat = new THREE.MeshLambertMaterial({ map: wallTex });
-    const crateMat = new THREE.MeshLambertMaterial({ map: crateTex });
-    const pillarMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0x94a3b8 });
+    const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0xe2e8f0 });
+    const crateMat = new THREE.MeshLambertMaterial({ map: crateTex, color: 0xf8fafc });
+    const pillarMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0xcbd5e1 });
 
     MAP_WALLS.forEach((w) => {
       const geo = new THREE.BoxGeometry(w.w, w.h, w.d);
@@ -371,7 +424,31 @@ export default function FpsArena({
       wallMeshes.push(mesh);
     });
 
-    // Mô hình súng trường góc nhìn thứ nhất chi tiết (ống ngắm Holographic, nòng giảm thanh, gọn nhẹ)
+    // Chi tiết trang trí đấu trường: cột đèn năng lượng 4 góc + bục chiến thuật trung tâm
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
+    const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const beaconMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+    const cornerCoords = [
+      [-17, -17],
+      [17, -17],
+      [-17, 17],
+      [17, 17],
+    ];
+    cornerCoords.forEach(([cx, cz]) => {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 5.2, 8), poleMat);
+      pole.position.set(cx, 2.6, cz);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.55), lampBulbMat);
+      lamp.position.set(cx, 5.25, cz);
+      scene.add(pole, lamp);
+    });
+
+    const centerRing = new THREE.Mesh(new THREE.RingGeometry(2.1, 2.35, 24), beaconMat);
+    centerRing.rotation.x = -Math.PI / 2;
+    centerRing.position.set(0, 0.03, 0);
+    scene.add(centerRing);
+
+    // Mô hình súng trường góc nhìn thứ nhất gọn nhẹ
     const weaponGroup = new THREE.Group();
     const gunDarkMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
     const gunBodyMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
@@ -389,7 +466,6 @@ export default function FpsArena({
     magazine.position.set(0, -0.085, -0.06);
     magazine.rotation.x = -0.18;
 
-    // Ống ngắm Holographic
     const holoFrame = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.042, 0.075), gunDarkMat);
     holoFrame.position.set(0, 0.062, 0.02);
     const holoGlow = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 0.01), gunAccentMat);
@@ -426,7 +502,7 @@ export default function FpsArena({
     camera.add(weaponGroup);
     scene.add(camera);
 
-    // Đạn năng lượng 3D & tia lửa va chạm
+    // Đạn 3D & tia lửa va chạm
     const bulletPool: {
       mesh: THREE.Group;
       start: THREE.Vector3;
@@ -445,12 +521,15 @@ export default function FpsArena({
     const bulletGlowMat = new THREE.MeshBasicMaterial({
       color: 0xfacc15,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.75,
     });
 
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 24; i++) {
       const bolt = new THREE.Group();
-      bolt.add(new THREE.Mesh(bulletCoreGeo, bulletCoreMat), new THREE.Mesh(bulletGlowGeo, bulletGlowMat));
+      bolt.add(
+        new THREE.Mesh(bulletCoreGeo, bulletCoreMat),
+        new THREE.Mesh(bulletGlowGeo, bulletGlowMat)
+      );
       bolt.visible = false;
       scene.add(bolt);
       bulletPool.push({
@@ -485,7 +564,7 @@ export default function FpsArena({
     }[] = [];
     const sparkGeo = new THREE.BoxGeometry(0.045, 0.045, 0.045);
     const wallSparkMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-    const hitSparkMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+    const hitSparkMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
 
     for (let i = 0; i < 24; i++) {
       const m = new THREE.Mesh(sparkGeo, wallSparkMat);
@@ -523,7 +602,7 @@ export default function FpsArena({
     const activeItems = ITEM_PADS.map((pad, idx) => {
       const padBase = new THREE.Mesh(
         new THREE.CylinderGeometry(0.7, 0.85, 0.1, 14),
-        new THREE.MeshBasicMaterial({ color: 0x334155 })
+        new THREE.MeshBasicMaterial({ color: 0x475569 })
       );
       padBase.position.set(pad.x, 0.05, pad.z);
       scene.add(padBase);
@@ -545,7 +624,7 @@ export default function FpsArena({
       };
     });
 
-    // Mô hình nhân vật chiến binh phân cấp khớp xương (Rigged Soldier) + Thanh máu & Tên trên đầu
+    // Mô hình nhân vật chiến binh + Tên & Thanh máu trên đầu
     interface EnemyVisual {
       group: THREE.Group;
       hipGroup: THREE.Group;
@@ -564,6 +643,9 @@ export default function FpsArena({
       renderedHp: number;
       walkPhase: number;
       hitFlash: number;
+      aiWaypoint: THREE.Vector3;
+      aiStrafeDir: number;
+      aiFireTimer: number;
     }
     const enemyMeshes = new Map<string, EnemyVisual>();
 
@@ -573,7 +655,6 @@ export default function FpsArena({
     const visorGlowMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
     const coreGlowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
 
-    // Hình học dùng chung tối ưu bộ nhớ GPU
     const chestGeo = new THREE.BoxGeometry(0.46, 0.56, 0.26);
     const vestGeo = new THREE.BoxGeometry(0.4, 0.38, 0.3);
     const shoulderGeo = new THREE.BoxGeometry(0.18, 0.2, 0.24);
@@ -596,7 +677,6 @@ export default function FpsArena({
 
         const torsoGroup = new THREE.Group();
 
-        // Thân giáp chiến thuật
         const bodyHitbox = new THREE.Mesh(chestGeo, armorMat);
         bodyHitbox.position.y = 0.28;
         bodyHitbox.userData = { playerId: id, isHead: false };
@@ -605,19 +685,16 @@ export default function FpsArena({
         vest.position.y = 0.31;
         vest.userData = { playerId: id, isHead: false };
 
-        // Giáp vai trái/phải
         const leftShoulder = new THREE.Mesh(shoulderGeo, armorMat);
         leftShoulder.position.set(-0.31, 0.46, 0);
         const rightShoulder = new THREE.Mesh(shoulderGeo, armorMat);
         rightShoulder.position.set(0.31, 0.46, 0);
 
-        // Ba lô chiến thuật & lõi sáng sau lưng
         const backpack = new THREE.Mesh(backpackGeo, slateGearMat);
         backpack.position.set(0, 0.32, 0.19);
         const backCore = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.03), coreGlowMat);
         backCore.position.set(0, 0.32, 0.28);
 
-        // Đầu, mũ chiến thuật & kính hồng ngoại
         const headGroup = new THREE.Group();
         headGroup.position.y = 0.62;
 
@@ -635,7 +712,6 @@ export default function FpsArena({
 
         headGroup.add(headHitbox, helmetCap, visor);
 
-        // Hai tay & súng trường tấn công
         const leftArm = new THREE.Mesh(upperArmGeo, slateGearMat);
         leftArm.position.set(-0.3, 0.3, -0.12);
         leftArm.rotation.x = 0.85;
@@ -665,7 +741,6 @@ export default function FpsArena({
           rifleBarrel
         );
 
-        // Hai chân xoay từ khớp hông
         const leftLegPivot = new THREE.Group();
         leftLegPivot.position.set(-0.13, 0, 0);
         const lThigh = new THREE.Mesh(legGeo, slateGearMat);
@@ -690,14 +765,13 @@ export default function FpsArena({
 
         const shadowDisc = new THREE.Mesh(
           new THREE.CircleGeometry(0.45, 14),
-          new THREE.MeshBasicMaterial({ color: 0x020617, transparent: true, opacity: 0.48 })
+          new THREE.MeshBasicMaterial({ color: 0x020617, transparent: true, opacity: 0.42 })
         );
         shadowDisc.rotation.x = -Math.PI / 2;
         shadowDisc.position.y = 0.02;
 
-        // Tên & Thanh máu trên đầu
         const tag = createNameTagSprite(playerName || 'Địch', currentHp / GAME_CONFIG.MAX_HP);
-        tag.sprite.position.set(0, 2.08, 0);
+        tag.sprite.position.set(0, 2.1, 0);
 
         group.add(hipGroup, shadowDisc, tag.sprite);
         scene.add(group);
@@ -720,6 +794,13 @@ export default function FpsArena({
           renderedHp: currentHp,
           walkPhase: 0,
           hitFlash: 0,
+          aiWaypoint: new THREE.Vector3(
+            (Math.random() - 0.5) * 24,
+            0,
+            (Math.random() - 0.5) * 24
+          ),
+          aiStrafeDir: Math.random() > 0.5 ? 1 : -1,
+          aiFireTimer: 1.1,
         };
         enemyMeshes.set(id, existing);
       } else if (
@@ -737,7 +818,14 @@ export default function FpsArena({
     };
 
     const raycaster = new THREE.Raycaster();
-    let lastAimLockState = false;
+    let lastYellowState = false;
+    let redTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerRedHitMarker = (isHead: boolean) => {
+      setHitMarkerRed(isHead ? 'head' : 'body');
+      if (redTimeoutId) clearTimeout(redTimeoutId);
+      redTimeoutId = setTimeout(() => setHitMarkerRed('none'), 140);
+    };
 
     const fireWeapon = () => {
       const s = stateRef.current;
@@ -788,15 +876,14 @@ export default function FpsArena({
         const targetVisual = enemyMeshes.get(targetId);
         if (targetVisual) targetVisual.hitFlash = 0.14;
 
-        setHitMarker(isHead ? 'head' : 'body');
-        setTimeout(() => setHitMarker('none'), 130);
+        triggerRedHitMarker(isHead);
       } else if (wallHits.length > 0) {
         spawnBulletBolt(muzzleWorldPos, wallHits[0].point);
         spawnImpactSparks(wallHits[0].point, false);
       } else {
         const farPoint = raycaster.ray.origin
           .clone()
-          .add(raycaster.ray.direction.clone().multiplyScalar(42));
+          .add(raycaster.ray.direction.clone().multiplyScalar(45));
         spawnBulletBolt(muzzleWorldPos, farPoint);
       }
 
@@ -841,7 +928,7 @@ export default function FpsArena({
     };
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== renderer.domElement) return;
-      const sensitivity = lastAimLockState ? 0.0016 : 0.0022;
+      const sensitivity = lastYellowState ? 0.0017 : 0.0022;
       stateRef.current.yaw -= e.movementX * sensitivity;
       stateRef.current.pitch = THREE.MathUtils.clamp(
         stateRef.current.pitch - e.movementY * sensitivity,
@@ -888,14 +975,22 @@ export default function FpsArena({
     const targetAimVec = new THREE.Vector3();
     const dirToEnemyVec = new THREE.Vector3();
     const moveDirVec = new THREE.Vector3();
+    const aiTargetPos = new THREE.Vector3();
+    const aiGunStart = new THREE.Vector3();
     const upAxis = new THREE.Vector3(0, 1, 0);
+
+    const aiSettings =
+      aiDifficulty === 'easy'
+        ? { speed: 3.4, fireInterval: 1.55, damage: 7, spread: 0.24 }
+        : aiDifficulty === 'medium'
+        ? { speed: 4.8, fireInterval: 0.95, damage: 12, spread: 0.11 }
+        : { speed: 6.2, fireInterval: 0.58, damage: 17, spread: 0.045 };
 
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
-      // Cập nhật kích thước khung hình nếu vừa chuyển chế độ xoay ngang 90°
       if (lastTrackedRotated !== isCssRotatedRef.current) {
         lastTrackedRotated = isCssRotatedRef.current;
         onResize();
@@ -918,6 +1013,7 @@ export default function FpsArena({
           muzzleFlash.visible = false;
         }
       }
+      if (s.isFiring && !currentlyDead) fireWeapon();
 
       if (s.isReloading) {
         s.reloadTimer -= dt;
@@ -976,7 +1072,6 @@ export default function FpsArena({
 
         resolveCollisions(s.pos);
 
-        // Chuyển động súng theo nhịp chạy & quán tính xoay camera
         const isMoving = moveDirVec.lengthSq() > 0.01 && s.onGround;
         if (isMoving) {
           s.bobTimer += dt * 11.5;
@@ -1004,7 +1099,7 @@ export default function FpsArena({
       camera.rotation.x = s.pitch;
       camera.updateMatrixWorld();
 
-      // Nội suy vận tốc (Dead-Reckoning + Exponential Damping) cho người chơi khác -> chạy mượt không dịch chuyển
+      // Cập nhật người chơi khác hoặc AI theo độ khó (Dễ / TB / Khó)
       const activeIds = new Set<string>();
       const movements = remoteMovementsRef.current;
 
@@ -1020,50 +1115,147 @@ export default function FpsArena({
           enemy.armorMat.emissive.setHex(enemy.hitFlash > 0 ? 0xff7b00 : 0x000000);
         }
 
-        const mov = movements[rp.id];
-        let targetX = rp.x;
-        let targetY = rp.y;
-        let targetZ = rp.z;
-        let targetYaw = rp.yaw;
-        let speedSq = 0;
-
-        if (mov) {
-          const ageSec = Math.min(0.14, Math.max(0, (now - mov.updatedAt) / 1000));
-          targetX = mov.x + mov.vx * ageSec;
-          targetY = mov.y;
-          targetZ = mov.z + mov.vz * ageSec;
-          targetYaw = mov.yaw;
-          speedSq = mov.vx * mov.vx + mov.vz * mov.vz;
-        }
-
         const prevX = enemy.group.position.x;
         const prevZ = enemy.group.position.z;
+        let isRunning = false;
 
-        // Nếu khoảng cách quá lớn (vừa hồi sinh), dịch chuyển ngay; ngược lại nội suy mượt
-        const distJumpSq = (targetX - prevX) ** 2 + (targetZ - prevZ) ** 2;
-        if (distJumpSq > 36) {
-          enemy.group.position.set(targetX, targetY - GAME_CONFIG.PLAYER_HEIGHT, targetZ);
-          enemy.group.rotation.y = targetYaw;
+        if (gameMode === 'ai' && rp.isBot) {
+          if (!rp.isDead) {
+            const distToPlayer = Math.hypot(s.pos.x - prevX, s.pos.z - prevZ);
+            if (distToPlayer < 22) {
+              // Hướng về người chơi & di chuyển chiến thuật
+              const toPlayerX = s.pos.x - prevX;
+              const toPlayerZ = s.pos.z - prevZ;
+              const invLen = 1 / Math.max(0.001, Math.hypot(toPlayerX, toPlayerZ));
+              const nx = toPlayerX * invLen;
+              const nz = toPlayerZ * invLen;
+
+              const strafeX = -nz * enemy.aiStrafeDir;
+              const strafeZ = nx * enemy.aiStrafeDir;
+
+              const approachFactor = distToPlayer > 9 ? 0.75 : distToPlayer < 5 ? -0.45 : 0.15;
+              const moveX = nx * approachFactor + strafeX * 0.65;
+              const moveZ = nz * approachFactor + strafeZ * 0.65;
+
+              aiTargetPos.set(
+                prevX + moveX * aiSettings.speed * dt,
+                0,
+                prevZ + moveZ * aiSettings.speed * dt
+              );
+              resolveCollisions(aiTargetPos);
+              enemy.group.position.x = aiTargetPos.x;
+              enemy.group.position.z = aiTargetPos.z;
+              isRunning = true;
+
+              const lookYaw = Math.atan2(-toPlayerX, -toPlayerZ);
+              enemy.group.rotation.y = dampAngle(enemy.group.rotation.y, lookYaw, 10, dt);
+
+              // AI nổ súng nếu không bị tường chắn
+              enemy.aiFireTimer -= dt;
+              if (enemy.aiFireTimer <= 0 && !currentlyDead) {
+                enemy.aiFireTimer =
+                  aiSettings.fireInterval * (0.85 + Math.random() * 0.35);
+
+                aiGunStart.set(enemy.group.position.x, 1.15, enemy.group.position.z);
+                dirToEnemyVec.subVectors(s.pos, aiGunStart);
+                const dist = dirToEnemyVec.length();
+                dirToEnemyVec.normalize();
+                dirToEnemyVec.x += (Math.random() - 0.5) * aiSettings.spread;
+                dirToEnemyVec.y += (Math.random() - 0.5) * aiSettings.spread * 0.6;
+                dirToEnemyVec.z += (Math.random() - 0.5) * aiSettings.spread;
+                dirToEnemyVec.normalize();
+
+                raycaster.set(aiGunStart, dirToEnemyVec);
+                raycaster.far = dist;
+                const hitWall = raycaster.intersectObjects(wallMeshes, false).length > 0;
+
+                const endPt = aiGunStart
+                  .clone()
+                  .addScaledVector(dirToEnemyVec, Math.min(dist, 35));
+                spawnBulletBolt(aiGunStart, endPt);
+
+                if (!hitWall) {
+                  // Kiểm tra có trúng người chơi không
+                  const closestDistToPlayer = raycaster.ray.distanceSqToPoint(s.pos);
+                  if (closestDistToPlayer < 0.72) {
+                    const isHead = Math.abs(s.pos.y - GAME_CONFIG.PLAYER_HEIGHT) < 0.12 && Math.random() < 0.18;
+                    const dmg = isHead
+                      ? Math.round(aiSettings.damage * 1.4)
+                      : aiSettings.damage;
+                    onApplyAiDamageToLocal(rp.name, dmg, isHead);
+                  }
+                }
+              }
+            } else {
+              // Tuần tra đến điểm đích
+              const dx = enemy.aiWaypoint.x - prevX;
+              const dz = enemy.aiWaypoint.z - prevZ;
+              const d = Math.hypot(dx, dz);
+              if (d < 1.2) {
+                enemy.aiWaypoint.set(
+                  (Math.random() - 0.5) * 26,
+                  0,
+                  (Math.random() - 0.5) * 26
+                );
+              } else {
+                aiTargetPos.set(
+                  prevX + (dx / d) * aiSettings.speed * 0.8 * dt,
+                  0,
+                  prevZ + (dz / d) * aiSettings.speed * 0.8 * dt
+                );
+                resolveCollisions(aiTargetPos);
+                enemy.group.position.x = aiTargetPos.x;
+                enemy.group.position.z = aiTargetPos.z;
+                enemy.group.rotation.y = dampAngle(
+                  enemy.group.rotation.y,
+                  Math.atan2(-dx, -dz),
+                  8,
+                  dt
+                );
+                isRunning = true;
+              }
+            }
+          }
         } else {
-          enemy.group.position.x = damp(enemy.group.position.x, targetX, 20, dt);
-          enemy.group.position.z = damp(enemy.group.position.z, targetZ, 20, dt);
-          enemy.group.position.y = damp(
-            enemy.group.position.y,
-            targetY - GAME_CONFIG.PLAYER_HEIGHT,
-            20,
-            dt
-          );
-          enemy.group.rotation.y = dampAngle(enemy.group.rotation.y, targetYaw, 20, dt);
+          const mov = movements[rp.id];
+          let targetX = rp.x;
+          let targetY = rp.y;
+          let targetZ = rp.z;
+          let targetYaw = rp.yaw;
+          let speedSq = 0;
+
+          if (mov) {
+            const ageSec = Math.min(0.14, Math.max(0, (now - mov.updatedAt) / 1000));
+            targetX = mov.x + mov.vx * ageSec;
+            targetY = rp.y;
+            targetZ = mov.z + mov.vz * ageSec;
+            targetYaw = mov.yaw;
+            speedSq = mov.vx * mov.vx + mov.vz * mov.vz;
+          }
+
+          const distJumpSq = (targetX - prevX) ** 2 + (targetZ - prevZ) ** 2;
+          if (distJumpSq > 36) {
+            enemy.group.position.set(targetX, targetY - GAME_CONFIG.PLAYER_HEIGHT, targetZ);
+            enemy.group.rotation.y = targetYaw;
+          } else {
+            enemy.group.position.x = damp(enemy.group.position.x, targetX, 20, dt);
+            enemy.group.position.z = damp(enemy.group.position.z, targetZ, 20, dt);
+            enemy.group.position.y = damp(
+              enemy.group.position.y,
+              targetY - GAME_CONFIG.PLAYER_HEIGHT,
+              20,
+              dt
+            );
+            enemy.group.rotation.y = dampAngle(enemy.group.rotation.y, targetYaw, 20, dt);
+          }
+
+          const frameSpeed =
+            Math.hypot(enemy.group.position.x - prevX, enemy.group.position.z - prevZ) /
+            Math.max(dt, 0.001);
+          isRunning = speedSq > 0.25 || frameSpeed > 0.4;
         }
 
-        // Hoạt ảnh chân, hông & đầu chuẩn game bắn súng
-        const frameSpeed = Math.hypot(
-          enemy.group.position.x - prevX,
-          enemy.group.position.z - prevZ
-        ) / Math.max(dt, 0.001);
-        const isRunning = speedSq > 0.25 || frameSpeed > 0.4;
         const isAirborne = enemy.group.position.y > 0.15;
-
         if (isAirborne) {
           enemy.leftLegPivot.rotation.x = damp(enemy.leftLegPivot.rotation.x, 0.45, 14, dt);
           enemy.rightLegPivot.rotation.x = damp(enemy.rightLegPivot.rotation.x, -0.35, 14, dt);
@@ -1078,7 +1270,6 @@ export default function FpsArena({
           enemy.torsoGroup.rotation.x = damp(enemy.torsoGroup.rotation.x, 0.1, 12, dt);
           enemy.torsoGroup.rotation.z = Math.cos(enemy.walkPhase) * 0.04;
         } else {
-          // Thở nhẹ khi đứng yên
           enemy.leftLegPivot.rotation.x = damp(enemy.leftLegPivot.rotation.x, 0, 12, dt);
           enemy.rightLegPivot.rotation.x = damp(enemy.rightLegPivot.rotation.x, 0, 12, dt);
           enemy.hipGroup.position.y = 0.72 + Math.sin(now * 0.0035) * 0.012;
@@ -1090,18 +1281,19 @@ export default function FpsArena({
       enemyMeshes.forEach((val, id) => {
         if (!activeIds.has(id)) {
           scene.remove(val.group);
+          val.armorMat.dispose();
           val.nameTex.dispose();
           val.nameMat.dispose();
           enemyMeshes.delete(id);
         }
       });
 
-      // Hồng tâm đỏ tự ghim kiểu Free Fire + Kích hoạt Tự bắn trên điện thoại
-      let lockedTargetPos: THREE.Vector3 | null = null;
+      // Kiểm tra tâm ngắm có dính người chơi/địch không -> hiện vòng tâm vàng (không tự bắn)
+      let isAimingAtEnemy = false;
       if (!currentlyDead) {
-        let bestScreenDist = isMobile ? 0.14 : 0.085;
+        const threshold = isMobile ? 0.13 : 0.08;
         enemyMeshes.forEach((enemy) => {
-          if (!enemy.group.visible) return;
+          if (!enemy.group.visible || isAimingAtEnemy) return;
           targetAimVec.copy(enemy.group.position);
           targetAimVec.y += 1.15;
 
@@ -1109,7 +1301,7 @@ export default function FpsArena({
           if (projVec.z <= 0 || projVec.z >= 1) return;
 
           const screenDist = Math.hypot(projVec.x, projVec.y);
-          if (screenDist < bestScreenDist) {
+          if (screenDist < threshold) {
             dirToEnemyVec.subVectors(targetAimVec, camera.position);
             const distToEnemy = dirToEnemyVec.length();
             dirToEnemyVec.normalize();
@@ -1117,53 +1309,18 @@ export default function FpsArena({
             raycaster.far = distToEnemy;
             const blocked = raycaster.intersectObjects(wallMeshes, false).length > 0;
             if (!blocked) {
-              bestScreenDist = screenDist;
-              lockedTargetPos = targetAimVec.clone();
+              isAimingAtEnemy = true;
             }
           }
         });
-
-        const hasTarget = lockedTargetPos !== null;
-        if (hasTarget !== lastAimLockState) {
-          lastAimLockState = hasTarget;
-          setAimLockedOnEnemy(hasTarget);
-        }
-
-        if (lockedTargetPos !== null) {
-          const target: THREE.Vector3 = lockedTargetPos;
-          const dx = target.x - camera.position.x;
-          const dy = target.y - camera.position.y;
-          const dz = target.z - camera.position.z;
-          const desiredYaw = Math.atan2(-dx, -dz);
-          const horizDist = Math.hypot(dx, dz);
-          const desiredPitch = Math.atan2(dy, horizDist);
-
-          let yawDiff = desiredYaw - s.yaw;
-          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-
-          const pullStrength =
-            s.isFiring || (isMobile && autoFireRef.current)
-              ? isMobile
-                ? 10.5
-                : 6.5
-              : isMobile
-              ? 5.0
-              : 2.5;
-          s.yaw += yawDiff * Math.min(1, pullStrength * dt);
-          s.pitch = damp(s.pitch, desiredPitch, pullStrength, dt);
-          camera.rotation.y = s.yaw;
-          camera.rotation.x = s.pitch;
-        }
-
-        // Bắn thủ công hoặc Tự động bắn khi chỉ vào địch trên điện thoại
-        const shouldAutoFire = isMobile && autoFireRef.current && hasTarget;
-        if (s.isFiring || shouldAutoFire) {
-          fireWeapon();
-        }
       }
 
-      // Cập nhật đường bay đạn 3D & tia lửa va chạm
+      if (isAimingAtEnemy !== lastYellowState) {
+        lastYellowState = isAimingAtEnemy;
+        setAimOnEnemyYellow(isAimingAtEnemy);
+      }
+
+      // Cập nhật đường bay đạn 3D & tia lửa
       for (const b of bulletPool) {
         if (!b.active) continue;
         b.progress += dt / b.duration;
@@ -1187,7 +1344,6 @@ export default function FpsArena({
         }
       }
 
-      // Cập nhật vật phẩm
       for (const item of activeItems) {
         if (item.active) {
           item.mesh.rotation.y += dt * 2.2;
@@ -1225,7 +1381,6 @@ export default function FpsArena({
         }
       }
 
-      // Gửi vị trí + vận tốc ở tần số 30Hz (0.033s)
       networkTickTimer += dt;
       if (networkTickTimer >= 0.033 && !currentlyDead) {
         networkTickTimer = 0;
@@ -1246,6 +1401,7 @@ export default function FpsArena({
 
     return () => {
       cancelAnimationFrame(animId);
+      if (redTimeoutId) clearTimeout(redTimeoutId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mousemove', onMouseMove);
@@ -1258,6 +1414,7 @@ export default function FpsArena({
         val.nameTex.dispose();
         val.nameMat.dispose();
       });
+      skyTex.dispose();
       chestGeo.dispose();
       vestGeo.dispose();
       shoulderGeo.dispose();
@@ -1284,9 +1441,12 @@ export default function FpsArena({
       }
     };
   }, [
+    aiDifficulty,
+    gameMode,
     highQuality,
     isMobile,
     localPlayer.id,
+    onApplyAiDamageToLocal,
     onBroadcastHit,
     onBroadcastMove,
     onSyncLocalVitals,
@@ -1300,7 +1460,6 @@ export default function FpsArena({
     }
   };
 
-  // Chuyển đổi tọa độ chạm vật lý sang tọa độ màn hình ngang (kể cả khi ép xoay CSS 90°)
   const mapTouchCoords = (t: React.Touch) => {
     if (isCssRotatedRef.current) {
       return {
@@ -1350,7 +1509,7 @@ export default function FpsArena({
         const dx = pt.x - rightLast.current.x;
         const dy = pt.y - rightLast.current.y;
         rightLast.current = { x: pt.x, y: pt.y };
-        const sens = aimLockedOnEnemy ? 0.0038 : 0.0056;
+        const sens = aimOnEnemyYellow ? 0.0042 : 0.0056;
         stateRef.current.yaw -= dx * sens;
         stateRef.current.pitch = THREE.MathUtils.clamp(
           stateRef.current.pitch - dy * sens * 0.85,
@@ -1397,7 +1556,7 @@ export default function FpsArena({
       }
       className={`${
         isCssRotated ? '' : 'relative w-full h-screen'
-      } overflow-hidden bg-slate-950 select-none touch-none font-sans`}
+      } overflow-hidden bg-sky-950 select-none touch-none font-sans`}
       onTouchStart={isMobile ? handleTouchStart : undefined}
       onTouchMove={isMobile ? handleTouchMove : undefined}
       onTouchEnd={isMobile ? handleTouchEnd : undefined}
@@ -1408,46 +1567,48 @@ export default function FpsArena({
         <div className="pointer-events-none absolute inset-0 border-[12px] border-rose-600/50 bg-rose-600/10 transition-opacity" />
       )}
 
-      {/* Hồng tâm giữa màn hình (Tự chuyển đỏ cỡ vừa kiểu Free Fire) */}
+      {/* Hồng tâm giữa màn hình: Vòng vàng khi dính người chơi/địch; Tâm đỏ khi bắn trúng địch */}
       {!isDead && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="relative flex items-center justify-center">
             <div
               className={`rounded-full border-2 transition-all duration-100 ${
-                aimLockedOnEnemy
-                  ? 'w-9 h-9 border-rose-500 scale-100 opacity-95 shadow-[0_0_12px_rgba(244,63,94,0.75)]'
-                  : 'w-4 h-4 border-white/25 scale-75 opacity-50'
+                aimOnEnemyYellow
+                  ? 'w-9 h-9 border-amber-400 scale-100 opacity-95 shadow-[0_0_10px_rgba(250,204,21,0.75)]'
+                  : 'w-4 h-4 border-white/30 scale-75 opacity-55'
               }`}
             />
             <div
               className={`absolute w-1.5 h-1.5 rounded-full transition-colors duration-100 ${
-                aimLockedOnEnemy ? 'bg-rose-500' : 'bg-emerald-400 shadow-[0_0_4px_#000]'
+                aimOnEnemyYellow ? 'bg-amber-400' : 'bg-emerald-400 shadow-[0_0_4px_#000]'
               }`}
             />
             <div
               className={`absolute -top-3.5 w-0.5 h-2 transition-colors ${
-                aimLockedOnEnemy ? 'bg-rose-500' : 'bg-white/80'
+                aimOnEnemyYellow ? 'bg-amber-400' : 'bg-white/85'
               }`}
             />
             <div
               className={`absolute -bottom-3.5 w-0.5 h-2 transition-colors ${
-                aimLockedOnEnemy ? 'bg-rose-500' : 'bg-white/80'
+                aimOnEnemyYellow ? 'bg-amber-400' : 'bg-white/85'
               }`}
             />
             <div
               className={`absolute -left-3.5 h-0.5 w-2 transition-colors ${
-                aimLockedOnEnemy ? 'bg-rose-500' : 'bg-white/80'
+                aimOnEnemyYellow ? 'bg-amber-400' : 'bg-white/85'
               }`}
             />
             <div
               className={`absolute -right-3.5 h-0.5 w-2 transition-colors ${
-                aimLockedOnEnemy ? 'bg-rose-500' : 'bg-white/80'
+                aimOnEnemyYellow ? 'bg-amber-400' : 'bg-white/85'
               }`}
             />
-            {hitMarker !== 'none' && (
+
+            {/* Tâm đỏ xác nhận bắn trúng địch */}
+            {hitMarkerRed !== 'none' && (
               <Crosshair
-                className={`absolute w-8 h-8 transition-transform scale-110 ${
-                  hitMarker === 'head' ? 'text-amber-400' : 'text-rose-500'
+                className={`absolute w-8 h-8 transition-transform scale-115 ${
+                  hitMarkerRed === 'head' ? 'text-rose-400' : 'text-red-500'
                 }`}
               />
             )}
@@ -1462,7 +1623,8 @@ export default function FpsArena({
             <span className="font-mono font-bold text-amber-400">{formatTime(timeLeft)}</span>
             <span className="text-slate-600">|</span>
             <span>
-              Hạ gục: <strong className="text-emerald-400">{kills}</strong>/{GAME_CONFIG.TARGET_KILLS}
+              Hạ gục: <strong className="text-emerald-400">{kills}</strong>/
+              {GAME_CONFIG.TARGET_KILLS}
             </span>
             <span className="text-slate-600">|</span>
             <span className="font-mono text-[11px] text-sky-400">{fps} FPS</span>
@@ -1484,28 +1646,14 @@ export default function FpsArena({
 
         <div className="flex items-center gap-1.5 pointer-events-auto">
           {isMobile && (
-            <>
-              <button
-                onClick={() => setAutoFire((v) => !v)}
-                className={`flex items-center gap-1 border px-2 py-1.5 rounded-xl text-[11px] font-bold transition ${
-                  autoFire
-                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-300'
-                    : 'bg-slate-900/80 border-slate-700 text-slate-400'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" />
-                {autoFire ? 'Tự bắn' : 'Bắn tay'}
-              </button>
-
-              <button
-                onClick={toggleLandscapeRotation}
-                title="Xoay ngang màn hình (dùng được cả khi máy khóa xoay)"
-                className="flex items-center gap-1 bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Xoay ngang
-              </button>
-            </>
+            <button
+              onClick={toggleLandscapeRotation}
+              title="Xoay ngang màn hình (dùng được cả khi máy khóa xoay)"
+              className="flex items-center gap-1 bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Xoay ngang
+            </button>
           )}
 
           <button
@@ -1599,9 +1747,9 @@ export default function FpsArena({
       {/* Bộ điều khiển cảm ứng Mobile */}
       {isMobile && !isDead && (
         <>
-          <div className="absolute bottom-20 left-7 w-24 h-24 rounded-full border-2 border-white/20 bg-white/5 pointer-events-none flex items-center justify-center">
+          <div className="absolute bottom-20 left-7 w-24 h-24 rounded-full border-2 border-white/25 bg-white/10 pointer-events-none flex items-center justify-center">
             <div
-              className="w-10 h-10 rounded-full bg-white/40 backdrop-blur-sm transition-transform duration-75"
+              className="w-10 h-10 rounded-full bg-white/45 backdrop-blur-sm transition-transform duration-75"
               style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
             />
           </div>
@@ -1678,7 +1826,9 @@ export default function FpsArena({
           className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center cursor-pointer z-20"
         >
           <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl max-w-sm text-center space-y-3 shadow-2xl">
-            <div className="text-xs font-mono text-sky-400">MÃ PHÒNG: {roomCode}</div>
+            <div className="text-xs font-mono text-sky-400">
+              {gameMode === 'ai' ? `ĐẤU AI: ${aiDifficulty.toUpperCase()}` : `MÃ PHÒNG: ${roomCode}`}
+            </div>
             <h2 className="text-xl font-bold text-white">Bấm vào màn hình để chiến đấu</h2>
             <p className="text-xs text-slate-300 leading-relaxed">
               <strong className="text-white">WASD / Mũi tên</strong>: Di chuyển &bull;{' '}

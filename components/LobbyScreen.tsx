@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { PlayerState } from '@/hooks/useMultiplayer';
+import { PlayerState, AiDifficulty } from '@/hooks/useMultiplayer';
 import { GAME_CONFIG } from '@/lib/gameConfig';
 import {
   Crosshair,
@@ -16,6 +16,7 @@ import {
   Loader2,
   Share2,
   AlertCircle,
+  Bot,
 } from 'lucide-react';
 
 interface LobbyScreenProps {
@@ -29,6 +30,7 @@ interface LobbyScreenProps {
   isConnecting: boolean;
   errorMsg: string;
   onQuickMatch: () => void;
+  onStartAiMatch: (difficulty: AiDifficulty) => void;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onStartMatch: () => void;
@@ -50,7 +52,7 @@ async function lockMobileLandscape() {
       await orientation.lock('landscape');
     }
   } catch {
-    // Bỏ qua nếu trình duyệt yêu cầu xoay thủ công
+    // Trình duyệt có thể chặn nếu đang khóa xoay dọc
   }
 }
 
@@ -65,12 +67,14 @@ export default function LobbyScreen({
   isConnecting,
   errorMsg,
   onQuickMatch,
+  onStartAiMatch,
   onCreateRoom,
   onJoinRoom,
   onStartMatch,
   onLeaveRoom,
 }: LobbyScreenProps) {
   const [joinInput, setJoinInput] = useState('');
+  const [selectedDiff, setSelectedDiff] = useState<AiDifficulty>('medium');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -164,7 +168,11 @@ export default function LobbyScreen({
                 className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200"
                 title="Sao chép mã"
               >
-                {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                {copiedCode ? (
+                  <Check className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
               </button>
             </div>
 
@@ -185,7 +193,7 @@ export default function LobbyScreen({
 
             {isLocalhost && (
               <p className="text-[11px] text-amber-400/90 leading-relaxed">
-                Bạn đang chạy trên máy cá nhân (localhost). Hãy mở link Vercel để gửi cho bạn bè vào chung.
+                Bạn đang chạy trên localhost. Hãy mở link Vercel để gửi cho bạn bè vào chung.
               </p>
             )}
           </div>
@@ -237,10 +245,16 @@ export default function LobbyScreen({
     );
   }
 
+  const diffOptions: { key: AiDifficulty; label: string }[] = [
+    { key: 'easy', label: 'Dễ' },
+    { key: 'medium', label: 'TB' },
+    { key: 'hard', label: 'Khó' },
+  ];
+
   return (
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
-        <div className="text-center space-y-1.5">
+      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+        <div className="text-center space-y-1">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mb-1">
             <Crosshair className="w-6 h-6" />
           </div>
@@ -257,7 +271,7 @@ export default function LobbyScreen({
           </div>
         )}
 
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           <label className="text-xs font-medium text-slate-400">Tên hiển thị của bạn</label>
           <input
             type="text"
@@ -265,7 +279,7 @@ export default function LobbyScreen({
             onChange={(e) => onUpdateName(e.target.value)}
             maxLength={16}
             placeholder="Nhập biệt danh..."
-            className="w-full px-4 py-3 rounded-2xl bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm font-semibold"
+            className="w-full px-4 py-2.5 rounded-2xl bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm font-semibold"
           />
         </div>
 
@@ -275,7 +289,7 @@ export default function LobbyScreen({
             onQuickMatch();
           }}
           disabled={isSearching || isConnecting || !localPlayer}
-          className="w-full py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition"
+          className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition"
         >
           {isSearching ? (
             <>
@@ -283,10 +297,47 @@ export default function LobbyScreen({
             </>
           ) : (
             <>
-              <Users className="w-5 h-5" /> Ghép trận nhanh
+              <Users className="w-5 h-5" /> Ghép trận nhanh (Online)
             </>
           )}
         </button>
+
+        {/* Chế độ đấu với AI: Dễ / TB / Khó */}
+        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+              <Bot className="w-4 h-4" /> Đấu với AI
+            </span>
+            <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+              {diffOptions.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setSelectedDiff(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    selectedDiff === opt.key
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              lockMobileLandscape();
+              onStartAiMatch(selectedDiff);
+            }}
+            disabled={!localPlayer}
+            className="w-full py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-xs flex items-center justify-center gap-1.5 transition"
+          >
+            <Play className="w-3.5 h-3.5 fill-amber-200" /> Vào đấu AI ({diffOptions.find((d) => d.key === selectedDiff)?.label})
+          </button>
+        </div>
 
         <div className="relative flex items-center justify-center">
           <div className="border-t border-slate-800 w-full" />
