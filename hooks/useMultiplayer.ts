@@ -20,6 +20,16 @@ export interface PlayerState {
   joinedAt: number;
 }
 
+export interface RemoteMovement {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  updatedAt: number;
+}
+
 export interface KillEvent {
   id: string;
   killerName: string;
@@ -49,9 +59,12 @@ export function useMultiplayer() {
   const [killFeed, setKillFeed] = useState<KillEvent[]>([]);
   const [incomingDamageTick, setIncomingDamageTick] = useState(0);
 
+  // Bộ đệm vị trí & vận tốc 30Hz (không kích hoạt re-render React giúp di chuyển mượt 60-120 FPS)
+  const remoteMovementsRef = useRef<Record<string, RemoteMovement>>({});
+
   const roomChannelRef = useRef<RealtimeChannel | null>(null);
   const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
-  const lastSentPosRef = useRef({ x: 0, y: 0, z: 0, yaw: 0 });
+  const lastSentPosRef = useRef({ x: 0, y: 0, z: 0, yaw: 0, vx: 0, vz: 0 });
   const localStateRef = useRef<PlayerState | null>(null);
   const didCheckUrlRef = useRef(false);
 
@@ -82,6 +95,13 @@ export function useMultiplayer() {
     const clean = newName.trim().slice(0, 16) || localPlayer.name;
     sessionStorage.setItem('fps_player_name', clean);
     setLocalPlayer({ ...localPlayer, name: clean });
+
+    if (localStateRef.current) {
+      localStateRef.current.name = clean;
+      if (roomChannelRef.current) {
+        roomChannelRef.current.track(localStateRef.current);
+      }
+    }
   };
 
   const leaveRoom = useCallback(async () => {
@@ -93,6 +113,7 @@ export function useMultiplayer() {
       await supabase.removeChannel(lobbyChannelRef.current);
       lobbyChannelRef.current = null;
     }
+    remoteMovementsRef.current = {};
     setPlayers({});
     setKillFeed([]);
     setRoomCode('');
@@ -108,7 +129,7 @@ export function useMultiplayer() {
 
       if (!isSupabaseConfigured) {
         setErrorMsg(
-          'Chưa nhận được key Supabase trong .env.local. Hãy kiểm tra lại file và khởi động lại npm run dev.'
+          'Chưa nhận được key Supabase trong .env.local. Hãy kiểm tra lại biến môi trường.'
         );
         return;
       }
@@ -158,33 +179,57 @@ export function useMultiplayer() {
           }
         }
 
+        // Dọn dẹp bộ đệm di chuyển của người đã thoát
+        Object.keys(remoteMovementsRef.current).forEach((id) => {
+          if (!activeIds.includes(id)) {
+            delete remoteMovementsRef.current[id];
+          }
+        });
+
         setPlayers((prev) => {
           const next: Record<string, PlayerState> = {};
           activeIds.forEach((id) => {
             const pInfo = state[id]?.[0];
             if (pInfo) {
               next[id] = prev[id] ? { ...prev[id], name: pInfo.name } : { ...pInfo };
+              if (!remoteMovementsRef.current[id] && id !== localPlayer.id) {
+                remoteMovementsRef.current[id] = {
+                  x: pInfo.x,
+                  y: pInfo.y,
+                  z: pInfo.z,
+                  yaw: pInfo.yaw,
+                  vx: 0,
+                  vz: 0,
+                  updatedAt: performance.now(),
+                };
+              }
             }
           });
           return next;
         });
       });
 
+      // Nhận gói tin vị trí + vận tốc tần số cao (không qua React state)
       channel.on('broadcast', { event: 'm' }, ({ payload }) => {
-        const { id, x, y, z, r } = payload as {
+        const { id, x, y, z, r, vx, vz } = payload as {
           id: string;
           x: number;
           y: number;
           z: number;
           r: number;
+          vx?: number;
+          vz?: number;
         };
-        setPlayers((prev) => {
-          if (!prev[id]) return prev;
-          return {
-            ...prev,
-            [id]: { ...prev[id], x, y, z, yaw: r },
-          };
-        });
+        if (id === localPlayer.id) return;
+        remoteMovementsRef.current[id] = {
+          x,
+          y,
+          z,
+          yaw: r,
+          vx: vx ?? 0,
+          vz: vz ?? 0,
+          updatedAt: performance.now(),
+        };
       });
 
       channel.on('broadcast', { event: 'hit' }, ({ payload }) => {
@@ -195,6 +240,24 @@ export function useMultiplayer() {
           damage: number;
           isHeadshot: boolean;
         };
+
+        // Đồng bộ thanh máu hiển thị trên đầu địch cho tất cả người chơi thấy
+        setPlayers((prev) => {
+          const target = prev[targetId];
+          if (!target || target.isDead) return prev;
+          let rem = damage;
+          let nextShield = target.shield;
+          if (nextShield > 0) {
+            const abs = Math.min(nextShield, rem);
+            nextShield -= abs;
+            rem -= abs;
+          }
+          const nextHp = Math.max(0, target.hp - rem);
+          return {
+            ...prev,
+            [targetId]: { ...target, hp: nextHp, shield: nextShield },
+          };
+        });
 
         if (targetId !== localPlayer.id || !localStateRef.current) return;
         const self = localStateRef.current;
@@ -233,6 +296,11 @@ export function useMultiplayer() {
             localStateRef.current.hp = GAME_CONFIG.MAX_HP;
             localStateRef.current.shield = 0;
             localStateRef.current.isDead = false;
+            channel.send({
+              type: 'broadcast',
+              event: 'respawn',
+              payload: { id: localPlayer.id },
+            });
             setPlayers((prev) => ({
               ...prev,
               [localPlayer.id]: { ...localStateRef.current! },
@@ -246,10 +314,22 @@ export function useMultiplayer() {
         }));
       });
 
+      channel.on('broadcast', { event: 'respawn' }, ({ payload }) => {
+        const { id } = payload as { id: string };
+        setPlayers((prev) => {
+          if (!prev[id]) return prev;
+          return {
+            ...prev,
+            [id]: { ...prev[id], hp: GAME_CONFIG.MAX_HP, shield: 0, isDead: false },
+          };
+        });
+      });
+
       channel.on('broadcast', { event: 'kill' }, ({ payload }) => {
-        const { killerId, killerName, victimName, isHeadshot } = payload as {
+        const { killerId, killerName, victimId, victimName, isHeadshot } = payload as {
           killerId: string;
           killerName: string;
+          victimId: string;
           victimName: string;
           isHeadshot: boolean;
         };
@@ -257,16 +337,19 @@ export function useMultiplayer() {
         pushKillEvent(killerName, victimName, isHeadshot);
 
         setPlayers((prev) => {
-          const killer = prev[killerId];
-          if (!killer) return prev;
-          const newKills = killer.kills + 1;
-          if (newKills >= GAME_CONFIG.TARGET_KILLS) {
-            setScreen('ended');
+          const next = { ...prev };
+          if (next[victimId]) {
+            next[victimId] = { ...next[victimId], hp: 0, isDead: true };
           }
-          return {
-            ...prev,
-            [killerId]: { ...killer, kills: newKills },
-          };
+          const killer = next[killerId];
+          if (killer) {
+            const newKills = killer.kills + 1;
+            if (newKills >= GAME_CONFIG.TARGET_KILLS) {
+              setScreen('ended');
+            }
+            next[killerId] = { ...killer, kills: newKills };
+          }
+          return next;
         });
       });
 
@@ -378,14 +461,20 @@ export function useMultiplayer() {
   }, []);
 
   const broadcastMove = useCallback(
-    (pos: { x: number; y: number; z: number; yaw: number }) => {
+    (pos: { x: number; y: number; z: number; yaw: number; vx: number; vz: number }) => {
       if (!roomChannelRef.current || !localPlayer) return;
       const last = lastSentPosRef.current;
+      const isStopping =
+        (Math.abs(last.vx) > 0.1 || Math.abs(last.vz) > 0.1) &&
+        Math.abs(pos.vx) < 0.05 &&
+        Math.abs(pos.vz) < 0.05;
+
       const moved =
-        Math.abs(pos.x - last.x) > 0.02 ||
-        Math.abs(pos.y - last.y) > 0.02 ||
-        Math.abs(pos.z - last.z) > 0.02 ||
-        Math.abs(pos.yaw - last.yaw) > 0.015;
+        isStopping ||
+        Math.abs(pos.x - last.x) > 0.015 ||
+        Math.abs(pos.y - last.y) > 0.015 ||
+        Math.abs(pos.z - last.z) > 0.015 ||
+        Math.abs(pos.yaw - last.yaw) > 0.012;
 
       if (!moved) return;
       lastSentPosRef.current = pos;
@@ -399,6 +488,8 @@ export function useMultiplayer() {
           y: pos.y,
           z: pos.z,
           r: pos.yaw,
+          vx: pos.vx,
+          vz: pos.vz,
         },
       });
     },
@@ -450,6 +541,7 @@ export function useMultiplayer() {
     isConnecting,
     errorMsg,
     players,
+    remoteMovementsRef,
     playerList,
     isHost,
     killFeed,

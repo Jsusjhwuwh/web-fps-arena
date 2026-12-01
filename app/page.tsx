@@ -13,7 +13,10 @@ export default function HomePage() {
     setScreen,
     roomCode,
     isSearching,
+    isConnecting,
+    errorMsg,
     players,
+    remoteMovementsRef,
     playerList,
     isHost,
     killFeed,
@@ -34,6 +37,7 @@ export default function HomePage() {
         roomCode={roomCode}
         localPlayer={localPlayer}
         players={players}
+        remoteMovementsRef={remoteMovementsRef}
         killFeed={killFeed}
         incomingDamageTick={incomingDamageTick}
         onBroadcastMove={broadcastMove}
@@ -54,6 +58,8 @@ export default function HomePage() {
       playerList={playerList}
       isHost={isHost}
       isSearching={isSearching}
+      isConnecting={isConnecting}
+      errorMsg={errorMsg}
       onQuickMatch={quickMatch}
       onCreateRoom={createPrivateRoom}
       onJoinRoom={joinRoomByCode}

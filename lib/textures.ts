@@ -1,77 +1,97 @@
 import * as THREE from 'three';
 
-function makeCanvasTexture(
-  draw: (ctx: CanvasRenderingContext2D, size: number) => void,
-  repeatX = 1,
-  repeatY = 1
-) {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  draw(ctx, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 2;
-  return tex;
-}
-
 export function createArenaTextures() {
-  // 1. Sàn đấu trường công nghệ (tối màu dễ nhìn địch + đường kẻ sáng)
-  const floorTex = makeCanvasTexture((ctx, s) => {
-    ctx.fillStyle = '#162032';
-    ctx.fillRect(0, 0, s, s);
+  // 1. Sàn đấu chiến thuật có lưới tọa độ và độ nhám nhẹ
+  const floorCanvas = document.createElement('canvas');
+  floorCanvas.width = 512;
+  floorCanvas.height = 512;
+  const fCtx = floorCanvas.getContext('2d')!;
 
-    ctx.strokeStyle = '#25354f';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(1.5, 1.5, s - 3, s - 3);
+  fCtx.fillStyle = '#141e30';
+  fCtx.fillRect(0, 0, 512, 512);
 
-    ctx.fillStyle = '#1e2c44';
-    ctx.fillRect(16, 16, s - 32, s - 32);
+  // Nhiễu hạt nhẹ chống đơn điệu
+  for (let i = 0; i < 2400; i++) {
+    fCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.08)';
+    fCtx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
+  }
 
-    ctx.fillStyle = '#38bdf8';
-    ctx.globalAlpha = 0.25;
-    ctx.fillRect(0, 0, 6, 6);
-  }, 20, 20);
+  // Ô gạch lớn & đường chỉ kỹ thuật
+  fCtx.strokeStyle = '#24344d';
+  fCtx.lineWidth = 4;
+  fCtx.strokeRect(0, 0, 512, 512);
 
-  // 2. Tường bê tông giáp kim loại có dải đèn neon nhẹ
-  const wallTex = makeCanvasTexture((ctx, s) => {
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(0, 0, s, s);
+  fCtx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+  fCtx.lineWidth = 2;
+  fCtx.beginPath();
+  fCtx.moveTo(256, 0);
+  fCtx.lineTo(256, 512);
+  fCtx.moveTo(0, 256);
+  fCtx.lineTo(512, 256);
+  fCtx.stroke();
 
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(6, 6, s - 12, s - 28);
+  // Điểm giao nhau góc ô
+  fCtx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+  fCtx.fillRect(252, 252, 8, 8);
 
-    // Dải đèn định hướng ở chân tường
-    ctx.fillStyle = '#0ea5e9';
-    ctx.fillRect(0, s - 14, s, 4);
+  const floorTex = new THREE.CanvasTexture(floorCanvas);
+  floorTex.wrapS = THREE.RepeatWrapping;
+  floorTex.wrapT = THREE.RepeatWrapping;
+  floorTex.repeat.set(16, 16);
+  floorTex.colorSpace = THREE.SRGBColorSpace;
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(0, 0, s, s);
-  }, 2, 1);
+  // 2. Tường đấu trường có dải đèn neon định hướng
+  const wallCanvas = document.createElement('canvas');
+  wallCanvas.width = 512;
+  wallCanvas.height = 512;
+  const wCtx = wallCanvas.getContext('2d')!;
 
-  // 3. Thùng gỗ chiến thuật
-  const crateTex = makeCanvasTexture((ctx, s) => {
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(0, 0, s, s);
+  wCtx.fillStyle = '#1e293b';
+  wCtx.fillRect(0, 0, 512, 512);
 
-    ctx.fillStyle = '#92400e';
-    ctx.fillRect(10, 10, s - 20, s - 20);
+  // Các tấm giáp tường
+  wCtx.fillStyle = '#273549';
+  wCtx.fillRect(16, 16, 224, 480);
+  wCtx.fillRect(272, 16, 224, 480);
 
-    // Thanh giằng chéo
-    ctx.strokeStyle = '#d97706';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(5, 5, s - 10, s - 10);
-    ctx.beginPath();
-    ctx.moveTo(10, 10);
-    ctx.lineTo(s - 10, s - 10);
-    ctx.stroke();
-  }, 1, 1);
+  wCtx.strokeStyle = '#0f172a';
+  wCtx.lineWidth = 6;
+  wCtx.strokeRect(16, 16, 224, 480);
+  wCtx.strokeRect(272, 16, 224, 480);
+
+  // Dải sáng năng lượng ngang tầm mắt
+  wCtx.fillStyle = '#0ea5e9';
+  wCtx.fillRect(16, 246, 480, 10);
+
+  const wallTex = new THREE.CanvasTexture(wallCanvas);
+  wallTex.wrapS = THREE.RepeatWrapping;
+  wallTex.wrapT = THREE.ClampToEdgeWrapping;
+  wallTex.colorSpace = THREE.SRGBColorSpace;
+
+  // 3. Thùng tiếp tế quân sự
+  const crateCanvas = document.createElement('canvas');
+  crateCanvas.width = 256;
+  crateCanvas.height = 256;
+  const cCtx = crateCanvas.getContext('2d')!;
+
+  cCtx.fillStyle = '#334155';
+  cCtx.fillRect(0, 0, 256, 256);
+
+  cCtx.strokeStyle = '#f59e0b';
+  cCtx.lineWidth = 10;
+  cCtx.strokeRect(10, 10, 236, 236);
+
+  cCtx.strokeStyle = '#1e293b';
+  cCtx.lineWidth = 8;
+  cCtx.beginPath();
+  cCtx.moveTo(16, 16);
+  cCtx.lineTo(240, 240);
+  cCtx.moveTo(240, 16);
+  cCtx.lineTo(16, 240);
+  cCtx.stroke();
+
+  const crateTex = new THREE.CanvasTexture(crateCanvas);
+  crateTex.colorSpace = THREE.SRGBColorSpace;
 
   return { floorTex, wallTex, crateTex };
 }
