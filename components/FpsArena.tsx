@@ -96,7 +96,6 @@ export default function FpsArena({
     playersRef.current = players;
   }, [players]);
 
-  // Chớp viền đỏ khi bị bắn trúng
   useEffect(() => {
     if (incomingDamageTick === 0) return;
     setDamageFlash(true);
@@ -104,7 +103,6 @@ export default function FpsArena({
     return () => clearTimeout(t);
   }, [incomingDamageTick]);
 
-  // Tự dịch chuyển tới góc an toàn nhất khi hồi sinh
   const prevDeadRef = useRef(false);
   useEffect(() => {
     if (prevDeadRef.current && !isDead) {
@@ -130,14 +128,12 @@ export default function FpsArena({
     prevDeadRef.current = isDead;
   }, [isDead, localPlayer.id]);
 
-  // Tự nhận diện điện thoại
   useEffect(() => {
     const touchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     setIsMobile(touchDevice);
     if (touchDevice) setHighQuality(false);
   }, []);
 
-  // Đếm ngược thời gian ván đấu
   useEffect(() => {
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
@@ -160,7 +156,6 @@ export default function FpsArena({
     setIsReloading(true);
   }, []);
 
-  // Engine Three.js
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -188,7 +183,6 @@ export default function FpsArena({
     renderer.shadowMap.enabled = false;
     container.appendChild(renderer.domElement);
 
-    // Ánh sáng 2 nguồn tạo khối 3D rõ nét
     const hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 1.15);
     scene.add(hemiLight);
 
@@ -196,7 +190,6 @@ export default function FpsArena({
     dirLight.position.set(16, 28, 12);
     scene.add(dirLight);
 
-    // Tạo vân bề mặt siêu nhẹ
     const { floorTex, wallTex, crateTex } = createArenaTextures();
 
     const floor = new THREE.Mesh(
@@ -206,7 +199,6 @@ export default function FpsArena({
     floor.rotation.x = -Math.PI / 2;
     scene.add(floor);
 
-    // Dựng vật cản với vân bề mặt tương ứng
     const wallMeshes: THREE.Mesh[] = [];
     const wallMat = new THREE.MeshLambertMaterial({ map: wallTex });
     const crateMat = new THREE.MeshLambertMaterial({ map: crateTex });
@@ -221,7 +213,6 @@ export default function FpsArena({
       wallMeshes.push(mesh);
     });
 
-    // Mô hình súng góc nhìn thứ nhất
     const weaponGroup = new THREE.Group();
     const gunBody = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 0.1, 0.48),
@@ -252,7 +243,6 @@ export default function FpsArena({
     camera.add(weaponGroup);
     scene.add(camera);
 
-    // Object Pool 15 tia đạn
     const tracerPool: { line: THREE.Line; life: number }[] = [];
     const tracerMat = new THREE.LineBasicMaterial({ color: 0xfde047 });
     for (let i = 0; i < 15; i++) {
@@ -275,7 +265,6 @@ export default function FpsArena({
       item.life = 0.06;
     };
 
-    // 4 bệ vật phẩm ngẫu nhiên
     const itemTypes: ItemType[] = ['heal', 'shield', 'speed'];
     const itemColors: Record<ItemType, number> = {
       heal: 0x22c55e,
@@ -308,7 +297,6 @@ export default function FpsArena({
       };
     });
 
-    // Mesh đối thủ
     const enemyMeshes = new Map<
       string,
       { group: THREE.Group; body: THREE.Mesh; head: THREE.Mesh }
@@ -435,9 +423,11 @@ export default function FpsArena({
     const onKeyDown = (e: KeyboardEvent) => {
       stateRef.current.keys[e.code] = true;
       if (e.code === 'KeyR') triggerReload();
+      if (e.code === 'KeyF') stateRef.current.isFiring = true;
     };
     const onKeyUp = (e: KeyboardEvent) => {
       stateRef.current.keys[e.code] = false;
+      if (e.code === 'KeyF') stateRef.current.isFiring = false;
     };
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== renderer.domElement) return;
@@ -585,7 +575,6 @@ export default function FpsArena({
         }
       }
 
-      // Vật phẩm ngẫu nhiên
       for (const item of activeItems) {
         if (item.active) {
           item.mesh.rotation.y += dt * 2.2;
@@ -623,7 +612,6 @@ export default function FpsArena({
         }
       }
 
-      // Nội suy mượt đối thủ
       const activeIds = new Set<string>();
       Object.values(playersRef.current).forEach((rp) => {
         if (rp.id === localPlayer.id) return;
@@ -648,7 +636,6 @@ export default function FpsArena({
         }
       });
 
-      // Gửi vị trí tối đa 20 lần/giây
       networkTickTimer += dt;
       if (networkTickTimer >= 0.05 && !currentlyDead) {
         networkTickTimer = 0;
@@ -690,7 +677,7 @@ export default function FpsArena({
     }
   };
 
-  // Cảm ứng đa chạm Mobile
+  // Cảm ứng đa chạm Mobile: Cho phép ngón bấm nút BẮN cũng có thể kéo để xoay tâm ngắm
   const leftTouchId = useRef<number | null>(null);
   const leftOrigin = useRef({ x: 0, y: 0 });
   const rightTouchId = useRef<number | null>(null);
@@ -761,12 +748,10 @@ export default function FpsArena({
     >
       <div ref={mountRef} onClick={requestLock} className="w-full h-full cursor-crosshair" />
 
-      {/* Hiệu ứng viền đỏ khi trúng đạn */}
       {damageFlash && (
         <div className="pointer-events-none fixed inset-0 border-[14px] border-rose-600/50 bg-rose-600/10 transition-opacity" />
       )}
 
-      {/* Tâm ngắm */}
       {!isDead && (
         <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
           <div className="relative flex items-center justify-center">
@@ -799,7 +784,6 @@ export default function FpsArena({
             <span className="font-mono text-xs text-sky-400">{fps} FPS</span>
           </div>
 
-          {/* Kill Feed (Thông báo hạ gục) */}
           <div className="flex flex-col gap-1">
             {killFeed.map((ev) => (
               <div
@@ -944,10 +928,19 @@ export default function FpsArena({
               onTouchStart={(e) => {
                 e.stopPropagation();
                 stateRef.current.isFiring = true;
+                const t = e.changedTouches[0];
+                if (t && rightTouchId.current === null) {
+                  rightTouchId.current = t.identifier;
+                  rightLast.current = { x: t.clientX, y: t.clientY };
+                }
               }}
               onTouchEnd={(e) => {
                 e.stopPropagation();
                 stateRef.current.isFiring = false;
+                const t = e.changedTouches[0];
+                if (t && t.identifier === rightTouchId.current) {
+                  rightTouchId.current = null;
+                }
               }}
               className="w-20 h-20 rounded-full bg-rose-600/90 active:bg-rose-500 border-2 border-rose-300/60 shadow-lg text-white font-extrabold text-sm tracking-wide flex items-center justify-center active:scale-95"
             >
@@ -978,8 +971,8 @@ export default function FpsArena({
             <div className="text-xs font-mono text-sky-400">MÃ PHÒNG: {roomCode}</div>
             <h2 className="text-xl font-bold text-white">Bấm vào màn hình để chiến đấu</h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              <strong className="text-white">WASD</strong>: Di chuyển &bull;{' '}
-              <strong className="text-white">Chuột trái</strong>: Bắn &bull;{' '}
+              <strong className="text-white">WASD / Mũi tên</strong>: Di chuyển &bull;{' '}
+              <strong className="text-white">Chuột trái / F</strong>: Bắn &bull;{' '}
               <strong className="text-white">Space</strong>: Nhảy &bull;{' '}
               <strong className="text-white">R</strong>: Thay đạn
             </p>
