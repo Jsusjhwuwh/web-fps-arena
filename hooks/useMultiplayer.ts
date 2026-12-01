@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { GAME_CONFIG } from '@/lib/gameConfig';
 
 export interface PlayerState {
@@ -42,6 +42,7 @@ export function useMultiplayer() {
   const [roomCode, setRoomCode] = useState('');
   const [isPublicRoom, setIsPublicRoom] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const [players, setPlayers] = useState<Record<string, PlayerState>>({});
@@ -52,8 +53,16 @@ export function useMultiplayer() {
   const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
   const lastSentPosRef = useRef({ x: 0, y: 0, z: 0, yaw: 0 });
   const localStateRef = useRef<PlayerState | null>(null);
+  const didCheckUrlRef = useRef(false);
 
-  // Khởi tạo người chơi ẩn danh khi mở trang
+  const pushKillEvent = useCallback((killerName: string, victimName: string, isHeadshot: boolean) => {
+    const id = crypto.randomUUID();
+    setKillFeed((prev) => [{ id, killerName, victimName, isHeadshot }, ...prev.slice(0, 3)]);
+    setTimeout(() => {
+      setKillFeed((prev) => prev.filter((item) => item.id !== id));
+    }, 3500);
+  }, []);
+
   useEffect(() => {
     let savedId = sessionStorage.getItem('fps_player_id');
     let savedName = sessionStorage.getItem('fps_player_name');
@@ -75,7 +84,6 @@ export function useMultiplayer() {
     setLocalPlayer({ ...localPlayer, name: clean });
   };
 
-  // Dọn dẹp kênh kết nối
   const leaveRoom = useCallback(async () => {
     if (roomChannelRef.current) {
       await supabase.removeChannel(roomChannelRef.current);
@@ -90,18 +98,27 @@ export function useMultiplayer() {
     setRoomCode('');
     setIsPublicRoom(false);
     setIsSearching(false);
+    setIsConnecting(false);
     setScreen('lobby');
   }, []);
 
-  // Kết nối vào một phòng cụ thể theo mã
   const connectToRoom = useCallback(
     async (code: string, isPublic: boolean, autoStart = false) => {
       if (!localPlayer) return;
+
+      if (!isSupabaseConfigured) {
+        setErrorMsg(
+          'Chưa nhận được key Supabase trong .env.local. Hãy kiểm tra lại file và khởi động lại npm run dev.'
+        );
+        return;
+      }
+
       await leaveRoom();
 
       const cleanCode = code.toUpperCase().trim();
       setRoomCode(cleanCode);
       setIsPublicRoom(isPublic);
+      setIsConnecting(true);
       setErrorMsg('');
 
       const initialSelf: PlayerState = {
@@ -124,26 +141,35 @@ export function useMultiplayer() {
         config: { presence: { key: localPlayer.id } },
       });
 
-      // 1. Đồng bộ danh sách người vào/ra phòng
       channel.on('presence', { event: 'sync' }, () => {
         const state = channel.presenceState<PlayerState>();
         const activeIds = Object.keys(state);
+
+        if (activeIds.length > GAME_CONFIG.MAX_PLAYERS) {
+          const sorted = activeIds
+            .map((id) => state[id]?.[0])
+            .filter(Boolean)
+            .sort((a, b) => a.joinedAt - b.joinedAt);
+          const myIndex = sorted.findIndex((p) => p.id === localPlayer.id);
+          if (myIndex >= GAME_CONFIG.MAX_PLAYERS) {
+            leaveRoom();
+            setErrorMsg('Phòng này đã đủ 4/4 người chơi!');
+            return;
+          }
+        }
 
         setPlayers((prev) => {
           const next: Record<string, PlayerState> = {};
           activeIds.forEach((id) => {
             const pInfo = state[id]?.[0];
             if (pInfo) {
-              next[id] = prev[id]
-                ? { ...prev[id], name: pInfo.name }
-                : { ...pInfo };
+              next[id] = prev[id] ? { ...prev[id], name: pInfo.name } : { ...pInfo };
             }
           });
           return next;
         });
       });
 
-      // 2. Nhận vị trí đối thủ (gói tin siêu nhẹ)
       channel.on('broadcast', { event: 'm' }, ({ payload }) => {
         const { id, x, y, z, r } = payload as {
           id: string;
@@ -161,7 +187,6 @@ export function useMultiplayer() {
         });
       });
 
-      // 3. Nhận sát thương khi bị đối thủ bắn trúng
       channel.on('broadcast', { event: 'hit' }, ({ payload }) => {
         const { targetId, attackerId, attackerName, damage, isHeadshot } = payload as {
           targetId: string;
@@ -177,7 +202,6 @@ export function useMultiplayer() {
 
         setIncomingDamageTick((t) => t + 1);
 
-        // Trừ giáp trước, máu sau
         let remainingDmg = damage;
         if (self.shield > 0) {
           const absorbed = Math.min(self.shield, remainingDmg);
@@ -190,7 +214,6 @@ export function useMultiplayer() {
           self.isDead = true;
           self.deaths += 1;
 
-          // Thông báo hạ gục cho cả phòng
           channel.send({
             type: 'broadcast',
             event: 'kill',
@@ -203,17 +226,8 @@ export function useMultiplayer() {
             },
           });
 
-          setKillFeed((prev) => [
-            {
-              id: crypto.randomUUID(),
-              killerName: attackerName,
-              victimName: localPlayer.name,
-              isHeadshot,
-            },
-            ...prev.slice(0, 3),
-          ]);
+          pushKillEvent(attackerName, localPlayer.name, isHeadshot);
 
-          // Hồi sinh sau 3 giây
           setTimeout(() => {
             if (!localStateRef.current) return;
             localStateRef.current.hp = GAME_CONFIG.MAX_HP;
@@ -232,7 +246,6 @@ export function useMultiplayer() {
         }));
       });
 
-      // 4. Cập nhật điểm hạ gục & bảng thông báo
       channel.on('broadcast', { event: 'kill' }, ({ payload }) => {
         const { killerId, killerName, victimName, isHeadshot } = payload as {
           killerId: string;
@@ -241,15 +254,7 @@ export function useMultiplayer() {
           isHeadshot: boolean;
         };
 
-        setKillFeed((prev) => [
-          {
-            id: crypto.randomUUID(),
-            killerName,
-            victimName,
-            isHeadshot,
-          },
-          ...prev.slice(0, 3),
-        ]);
+        pushKillEvent(killerName, victimName, isHeadshot);
 
         setPlayers((prev) => {
           const killer = prev[killerId];
@@ -265,23 +270,22 @@ export function useMultiplayer() {
         });
       });
 
-      // 5. Nhận lệnh bắt đầu trận từ chủ phòng
       channel.on('broadcast', { event: 'start' }, () => {
         setScreen('playing');
       });
 
-      await channel.subscribe(async (status) => {
+      channel.subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
+          setIsConnecting(false);
           await channel.track(initialSelf);
           setPlayers({ [localPlayer.id]: initialSelf });
           setScreen(autoStart ? 'playing' : 'waiting');
 
-          // Nếu là phòng công khai, phát tín hiệu lên sảnh chờ chung
           if (isPublic) {
             const lobbyCh = supabase.channel('lobby:public', {
               config: { presence: { key: cleanCode } },
             });
-            await lobbyCh.subscribe(async (st) => {
+            lobbyCh.subscribe(async (st) => {
               if (st === 'SUBSCRIBED') {
                 await lobbyCh.track({
                   roomCode: cleanCode,
@@ -291,17 +295,37 @@ export function useMultiplayer() {
             });
             lobbyChannelRef.current = lobbyCh;
           }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setIsConnecting(false);
+          setErrorMsg(
+            'Không kết nối được máy chủ Supabase. Kiểm tra lại Project URL / Anon Key.'
+          );
         }
       });
 
       roomChannelRef.current = channel;
     },
-    [leaveRoom, localPlayer]
+    [leaveRoom, localPlayer, pushKillEvent]
   );
 
-  // Ghép trận tự động (Tìm phòng công khai đang mở hoặc tạo mới)
+  useEffect(() => {
+    if (!localPlayer || didCheckUrlRef.current) return;
+    didCheckUrlRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const inviteCode = params.get('room');
+    if (inviteCode && inviteCode.trim().length >= 4) {
+      window.history.replaceState({}, '', window.location.pathname);
+      connectToRoom(inviteCode, false, false);
+    }
+  }, [connectToRoom, localPlayer]);
+
   const quickMatch = useCallback(async () => {
     if (!localPlayer) return;
+    if (!isSupabaseConfigured) {
+      setErrorMsg('Chưa nhận được key Supabase trong .env.local.');
+      return;
+    }
+
     setIsSearching(true);
     setErrorMsg('');
 
@@ -324,9 +348,14 @@ export function useMultiplayer() {
       }
     });
 
-    await scanChannel.subscribe();
+    scanChannel.subscribe((status) => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        joined = true;
+        setIsSearching(false);
+        setErrorMsg('Lỗi kết nối Supabase. Hãy kiểm tra lại key.');
+      }
+    });
 
-    // Sau 1.2 giây nếu chưa có phòng nào thì tự tạo phòng công khai và vào trận ngay
     setTimeout(async () => {
       if (!joined) {
         joined = true;
@@ -338,7 +367,6 @@ export function useMultiplayer() {
     }, 1200);
   }, [connectToRoom, localPlayer]);
 
-  // Chủ phòng bấm bắt đầu trận
   const startMatch = useCallback(() => {
     if (!roomChannelRef.current) return;
     roomChannelRef.current.send({
@@ -349,7 +377,6 @@ export function useMultiplayer() {
     setScreen('playing');
   }, []);
 
-  // Gửi vị trí (chỉ gửi khi thay đổi đáng kể để tối ưu mạng)
   const broadcastMove = useCallback(
     (pos: { x: number; y: number; z: number; yaw: number }) => {
       if (!roomChannelRef.current || !localPlayer) return;
@@ -378,7 +405,6 @@ export function useMultiplayer() {
     [localPlayer]
   );
 
-  // Gửi sự kiện bắn trúng địch
   const broadcastHit = useCallback(
     (targetId: string, damage: number, isHeadshot: boolean) => {
       if (!roomChannelRef.current || !localPlayer) return;
@@ -397,7 +423,6 @@ export function useMultiplayer() {
     [localPlayer]
   );
 
-  // Cập nhật máu/giáp cục bộ khi nhặt vật phẩm
   const syncLocalVitals = useCallback(
     (hp: number, shield: number) => {
       if (!localStateRef.current || !localPlayer) return;
@@ -422,6 +447,7 @@ export function useMultiplayer() {
     roomCode,
     isPublicRoom,
     isSearching,
+    isConnecting,
     errorMsg,
     players,
     playerList,

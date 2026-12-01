@@ -14,6 +14,8 @@ import {
   Trophy,
   ArrowLeft,
   Loader2,
+  Share2,
+  AlertCircle,
 } from 'lucide-react';
 
 interface LobbyScreenProps {
@@ -24,11 +26,32 @@ interface LobbyScreenProps {
   playerList: PlayerState[];
   isHost: boolean;
   isSearching: boolean;
+  isConnecting: boolean;
+  errorMsg: string;
   onQuickMatch: () => void;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
+}
+
+async function lockMobileLandscape() {
+  if (typeof window === 'undefined') return;
+  const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  if (!isTouch) return;
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (mode: string) => Promise<void>;
+    };
+    if (orientation?.lock) {
+      await orientation.lock('landscape');
+    }
+  } catch {
+    // Bỏ qua nếu trình duyệt yêu cầu xoay thủ công
+  }
 }
 
 export default function LobbyScreen({
@@ -39,6 +62,8 @@ export default function LobbyScreen({
   playerList,
   isHost,
   isSearching,
+  isConnecting,
+  errorMsg,
   onQuickMatch,
   onCreateRoom,
   onJoinRoom,
@@ -46,15 +71,22 @@ export default function LobbyScreen({
   onLeaveRoom,
 }: LobbyScreenProps) {
   const [joinInput, setJoinInput] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const copyCode = () => {
     navigator.clipboard.writeText(roomCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1500);
   };
 
-  // Màn hình kết thúc trận (Bảng xếp hạng)
+  const copyInviteLink = () => {
+    const inviteUrl = `${window.location.origin}/?room=${roomCode}`;
+    navigator.clipboard.writeText(inviteUrl);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  };
+
   if (screen === 'ended') {
     const ranked = [...playerList].sort((a, b) => b.kills - a.kills);
     return (
@@ -101,8 +133,11 @@ export default function LobbyScreen({
     );
   }
 
-  // Màn hình phòng chờ (Tạo phòng / Vào bằng mã)
   if (screen === 'waiting') {
+    const isLocalhost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
@@ -118,9 +153,8 @@ export default function LobbyScreen({
             </span>
           </div>
 
-          {/* Mã phòng lớn dễ chia sẻ */}
-          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-2">
-            <div className="text-xs uppercase tracking-wider text-slate-400">Mã phòng mời bạn</div>
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-3">
+            <div className="text-xs uppercase tracking-wider text-slate-400">Mã phòng của bạn</div>
             <div className="flex items-center justify-center gap-3">
               <span className="text-3xl font-mono font-black tracking-widest text-sky-400">
                 {roomCode}
@@ -130,12 +164,32 @@ export default function LobbyScreen({
                 className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200"
                 title="Sao chép mã"
               >
-                {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               </button>
             </div>
+
+            <button
+              onClick={copyInviteLink}
+              className="w-full py-2.5 px-4 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-semibold flex items-center justify-center gap-2 transition"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-400" /> Đã sao chép link mời!
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4" /> Sao chép link mời bạn bè
+                </>
+              )}
+            </button>
+
+            {isLocalhost && (
+              <p className="text-[11px] text-amber-400/90 leading-relaxed">
+                Bạn đang chạy trên máy cá nhân (localhost). Hãy mở link Vercel để gửi cho bạn bè vào chung.
+              </p>
+            )}
           </div>
 
-          {/* Danh sách người trong phòng */}
           <div className="space-y-2">
             {Array.from({ length: GAME_CONFIG.MAX_PLAYERS }).map((_, idx) => {
               const p = playerList[idx];
@@ -165,7 +219,10 @@ export default function LobbyScreen({
 
           {isHost ? (
             <button
-              onClick={onStartMatch}
+              onClick={() => {
+                lockMobileLandscape();
+                onStartMatch();
+              }}
               className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition"
             >
               <Play className="w-4 h-4 fill-slate-950" /> Bắt đầu trận đấu
@@ -180,11 +237,9 @@ export default function LobbyScreen({
     );
   }
 
-  // Sảnh chính
   return (
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
-        {/* Tiêu đề */}
+      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
         <div className="text-center space-y-1.5">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mb-1">
             <Crosshair className="w-6 h-6" />
@@ -195,7 +250,13 @@ export default function LobbyScreen({
           </p>
         </div>
 
-        {/* Tên hiển thị ẩn danh */}
+        {errorMsg && (
+          <div className="flex items-start gap-2 bg-rose-500/15 border border-rose-500/40 text-rose-200 px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-slate-400">Tên hiển thị của bạn</label>
           <input
@@ -208,10 +269,12 @@ export default function LobbyScreen({
           />
         </div>
 
-        {/* Nút Ghép trận nhanh */}
         <button
-          onClick={onQuickMatch}
-          disabled={isSearching || !localPlayer}
+          onClick={() => {
+            lockMobileLandscape();
+            onQuickMatch();
+          }}
+          disabled={isSearching || isConnecting || !localPlayer}
           className="w-full py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition"
         >
           {isSearching ? (
@@ -227,23 +290,30 @@ export default function LobbyScreen({
 
         <div className="relative flex items-center justify-center">
           <div className="border-t border-slate-800 w-full" />
-          <span className="bg-slate-900 px-3 text-xs text-slate-500">hoặc chơi cùng bạn bè</span>
+          <span className="bg-slate-900 px-3 text-xs text-slate-500 whitespace-nowrap">
+            hoặc chơi cùng bạn bè
+          </span>
           <div className="border-t border-slate-800 w-full" />
         </div>
 
-        {/* Tạo phòng & Nhập mã */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             onClick={onCreateRoom}
-            className="py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 font-bold text-sm flex items-center justify-center gap-2 transition"
+            disabled={isConnecting || isSearching || !localPlayer}
+            className="py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 font-bold text-sm flex items-center justify-center gap-2 transition"
           >
-            <Plus className="w-4 h-4 text-sky-400" /> Tạo phòng có mã
+            {isConnecting ? (
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+            ) : (
+              <Plus className="w-4 h-4 text-sky-400" />
+            )}
+            Tạo phòng có mã
           </button>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (joinInput.trim().length >= 4) onJoinRoom(joinInput);
+              if (joinInput.trim().length >= 4 && !isConnecting) onJoinRoom(joinInput);
             }}
             className="flex gap-1.5"
           >
@@ -257,7 +327,7 @@ export default function LobbyScreen({
             />
             <button
               type="submit"
-              disabled={joinInput.trim().length < 4}
+              disabled={joinInput.trim().length < 4 || isConnecting}
               className="px-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center"
               title="Vào phòng"
             >
