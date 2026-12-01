@@ -130,7 +130,6 @@ function createNameTagSprite(name: string, hpRatio = 1) {
 }
 
 export default function FpsArena({
-  roomCode,
   gameMode,
   aiDifficulty,
   localPlayer,
@@ -151,13 +150,11 @@ export default function FpsArena({
   const [isPortraitViewport, setIsPortraitViewport] = useState(false);
   const [forceCssLandscape, setForceCssLandscape] = useState(false);
   const [highQuality, setHighQuality] = useState(true);
-  const [isLocked, setIsLocked] = useState(false);
 
   const [fps, setFps] = useState(60);
   const [ammo, setAmmo] = useState(GAME_CONFIG.WEAPON.MAG_SIZE);
   const [isReloading, setIsReloading] = useState(false);
   const [speedBoostTimer, setSpeedBoostTimer] = useState(0);
-  // Vòng tâm vàng khi tâm dính người chơi/địch; tâm đỏ khi bắn trúng địch
   const [aimOnEnemyYellow, setAimOnEnemyYellow] = useState(false);
   const [hitMarkerRed, setHitMarkerRed] = useState<'none' | 'body' | 'head'>('none');
   const [damageFlash, setDamageFlash] = useState(false);
@@ -354,7 +351,6 @@ export default function FpsArena({
     skyCtx.fillStyle = skyGrad;
     skyCtx.fillRect(0, 0, 512, 256);
 
-    // Đám mây mềm trên bầu trời
     skyCtx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     for (let i = 0; i < 14; i++) {
       const cx = (i * 41) % 512;
@@ -401,7 +397,6 @@ export default function FpsArena({
     floor.rotation.x = -Math.PI / 2;
     scene.add(floor);
 
-    // Vùng sân ngoại vi rộng bao quanh map giúp không gian có chiều sâu
     const outerGround = new THREE.Mesh(
       new THREE.PlaneGeometry(240, 240),
       new THREE.MeshLambertMaterial({ color: 0x1e293b })
@@ -424,7 +419,7 @@ export default function FpsArena({
       wallMeshes.push(mesh);
     });
 
-    // Chi tiết trang trí đấu trường: cột đèn năng lượng 4 góc + bục chiến thuật trung tâm
+    // Chi tiết trang trí đấu trường: cột đèn năng lượng 4 góc + vòng tròn trung tâm
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
     const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
     const beaconMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
@@ -624,7 +619,6 @@ export default function FpsArena({
       };
     });
 
-    // Mô hình nhân vật chiến binh + Tên & Thanh máu trên đầu
     interface EnemyVisual {
       group: THREE.Group;
       hipGroup: THREE.Group;
@@ -946,9 +940,6 @@ export default function FpsArena({
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 0) stateRef.current.isFiring = false;
     };
-    const onPointerLockChange = () => {
-      setIsLocked(document.pointerLockElement === renderer.domElement);
-    };
     const onResize = () => {
       const sz = getRenderSize();
       camera.aspect = sz.w / sz.h;
@@ -961,7 +952,6 @@ export default function FpsArena({
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
-    document.addEventListener('pointerlockchange', onPointerLockChange);
     window.addEventListener('resize', onResize);
 
     let animId = 0;
@@ -1099,7 +1089,6 @@ export default function FpsArena({
       camera.rotation.x = s.pitch;
       camera.updateMatrixWorld();
 
-      // Cập nhật người chơi khác hoặc AI theo độ khó (Dễ / TB / Khó)
       const activeIds = new Set<string>();
       const movements = remoteMovementsRef.current;
 
@@ -1123,7 +1112,6 @@ export default function FpsArena({
           if (!rp.isDead) {
             const distToPlayer = Math.hypot(s.pos.x - prevX, s.pos.z - prevZ);
             if (distToPlayer < 22) {
-              // Hướng về người chơi & di chuyển chiến thuật
               const toPlayerX = s.pos.x - prevX;
               const toPlayerZ = s.pos.z - prevZ;
               const invLen = 1 / Math.max(0.001, Math.hypot(toPlayerX, toPlayerZ));
@@ -1150,7 +1138,6 @@ export default function FpsArena({
               const lookYaw = Math.atan2(-toPlayerX, -toPlayerZ);
               enemy.group.rotation.y = dampAngle(enemy.group.rotation.y, lookYaw, 10, dt);
 
-              // AI nổ súng nếu không bị tường chắn
               enemy.aiFireTimer -= dt;
               if (enemy.aiFireTimer <= 0 && !currentlyDead) {
                 enemy.aiFireTimer =
@@ -1175,10 +1162,11 @@ export default function FpsArena({
                 spawnBulletBolt(aiGunStart, endPt);
 
                 if (!hitWall) {
-                  // Kiểm tra có trúng người chơi không
                   const closestDistToPlayer = raycaster.ray.distanceSqToPoint(s.pos);
                   if (closestDistToPlayer < 0.72) {
-                    const isHead = Math.abs(s.pos.y - GAME_CONFIG.PLAYER_HEIGHT) < 0.12 && Math.random() < 0.18;
+                    const isHead =
+                      Math.abs(s.pos.y - GAME_CONFIG.PLAYER_HEIGHT) < 0.12 &&
+                      Math.random() < 0.18;
                     const dmg = isHead
                       ? Math.round(aiSettings.damage * 1.4)
                       : aiSettings.damage;
@@ -1187,7 +1175,6 @@ export default function FpsArena({
                 }
               }
             } else {
-              // Tuần tra đến điểm đích
               const dx = enemy.aiWaypoint.x - prevX;
               const dz = enemy.aiWaypoint.z - prevZ;
               const d = Math.hypot(dx, dz);
@@ -1288,7 +1275,6 @@ export default function FpsArena({
         }
       });
 
-      // Kiểm tra tâm ngắm có dính người chơi/địch không -> hiện vòng tâm vàng (không tự bắn)
       let isAimingAtEnemy = false;
       if (!currentlyDead) {
         const threshold = isMobile ? 0.13 : 0.08;
@@ -1320,7 +1306,6 @@ export default function FpsArena({
         setAimOnEnemyYellow(isAimingAtEnemy);
       }
 
-      // Cập nhật đường bay đạn 3D & tia lửa
       for (const b of bulletPool) {
         if (!b.active) continue;
         b.progress += dt / b.duration;
@@ -1407,7 +1392,6 @@ export default function FpsArena({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
-      document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('resize', onResize);
       enemyMeshes.forEach((val) => {
         val.armorMat.dispose();
@@ -1561,7 +1545,13 @@ export default function FpsArena({
       onTouchMove={isMobile ? handleTouchMove : undefined}
       onTouchEnd={isMobile ? handleTouchEnd : undefined}
     >
-      <div ref={mountRef} onClick={requestLock} className="w-full h-full cursor-crosshair" />
+      <div
+        ref={mountRef}
+        onClick={() => {
+          if (!isMobile) requestLock();
+        }}
+        className="w-full h-full cursor-crosshair"
+      />
 
       {damageFlash && (
         <div className="pointer-events-none absolute inset-0 border-[12px] border-rose-600/50 bg-rose-600/10 transition-opacity" />
@@ -1604,7 +1594,6 @@ export default function FpsArena({
               }`}
             />
 
-            {/* Tâm đỏ xác nhận bắn trúng địch */}
             {hitMarkerRed !== 'none' && (
               <Crosshair
                 className={`absolute w-8 h-8 transition-transform scale-115 ${
@@ -1815,30 +1804,6 @@ export default function FpsArena({
             <Skull className="w-12 h-12 text-rose-400 mx-auto animate-bounce" />
             <h2 className="text-2xl font-black">Bạn đã bị hạ gục!</h2>
             <p className="text-sm text-rose-200">Đang hồi sinh sau 3 giây...</p>
-          </div>
-        </div>
-      )}
-
-      {/* Màn hình khóa chuột PC */}
-      {!isMobile && !isLocked && !isDead && (
-        <div
-          onClick={requestLock}
-          className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center cursor-pointer z-20"
-        >
-          <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl max-w-sm text-center space-y-3 shadow-2xl">
-            <div className="text-xs font-mono text-sky-400">
-              {gameMode === 'ai' ? `ĐẤU AI: ${aiDifficulty.toUpperCase()}` : `MÃ PHÒNG: ${roomCode}`}
-            </div>
-            <h2 className="text-xl font-bold text-white">Bấm vào màn hình để chiến đấu</h2>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              <strong className="text-white">WASD / Mũi tên</strong>: Di chuyển &bull;{' '}
-              <strong className="text-white">Chuột trái / F</strong>: Bắn &bull;{' '}
-              <strong className="text-white">Space</strong>: Nhảy &bull;{' '}
-              <strong className="text-white">R</strong>: Thay đạn
-            </p>
-            <button className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm">
-              Vào góc nhìn thứ nhất
-            </button>
           </div>
         </div>
       )}
